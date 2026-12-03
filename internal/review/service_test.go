@@ -10,6 +10,7 @@ import (
 	"giteye/internal/diffvalidate"
 	"giteye/internal/gitea"
 	"giteye/internal/llm"
+	"giteye/internal/prompt"
 	"giteye/internal/webhook"
 )
 
@@ -48,6 +49,15 @@ func TestValidateReviewOutput(t *testing.T) {
 				t.Fatalf("validateReviewOutput() error = %v, wantErr %v", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestResolveCommentsInstructionIsOptIn(t *testing.T) {
+	if strings.Contains(prompt.Default, "resolve_comments") {
+		t.Fatal("default prompt mentions resolve_comments without any open inline findings")
+	}
+	if !strings.Contains(prompt.ResolvePreviousFindings, "resolve_comments") {
+		t.Fatal("conditional resolution instruction does not define resolve_comments")
 	}
 }
 
@@ -241,6 +251,39 @@ func TestHasUnresolvedBotComments(t *testing.T) {
 				t.Fatalf("hasUnresolvedBotComments() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestResolvableBotCommentIDs(t *testing.T) {
+	resolver := &gitea.User{Login: "alice"}
+	comments := []gitea.Comment{
+		{ID: 10, Body: "old finding", User: gitea.User{Login: "giteye"}, ReviewID: 1, Path: "a.go", Position: 4, CreatedAt: "2026-11-17T04:40:00Z"},
+		{ID: 11, Body: "bot reply", User: gitea.User{Login: "giteye"}, ReviewID: 1, Path: "a.go", Position: 4, CreatedAt: "2026-11-17T04:45:00Z"},
+		{ID: 20, Body: "already resolved", User: gitea.User{Login: "giteye"}, ReviewID: 2, Path: "b.go", Position: 8, Resolver: resolver},
+		{ID: 30, Body: "user finding", User: gitea.User{Login: "alice"}, ReviewID: 3, Path: "c.go", Position: 12},
+	}
+	requested := []int64{10, 11, 20, 30, 999, 10}
+	got := resolvableBotCommentIDs(comments, "giteye", requested)
+	if len(got) != 1 || got[0] != 10 {
+		t.Fatalf("resolvableBotCommentIDs() = %v, want [10]", got)
+	}
+}
+
+func TestReviewContextMarksOnlyOpenBotFindingRoots(t *testing.T) {
+	resolver := &gitea.User{Login: "alice"}
+	d := contextData{
+		ReviewComments: []gitea.Comment{
+			{ID: 10, Body: "open finding", User: gitea.User{Login: "giteye"}, ReviewID: 1, Path: "a.go", Position: 4},
+			{ID: 11, Body: "bot reply", User: gitea.User{Login: "giteye"}, ReviewID: 1, Path: "a.go", Position: 4},
+			{ID: 20, Body: "resolved finding", User: gitea.User{Login: "giteye"}, ReviewID: 2, Path: "b.go", Position: 8, Resolver: resolver},
+		},
+	}
+	got := reviewContext("owner", "repo", d, "giteye", true)
+	if !strings.Contains(got, "Comment #10 by giteye (Giteye) (OPEN Giteye inline finding; re-check before resolving): open finding") {
+		t.Fatalf("open finding root was not marked in review context:\n%s", got)
+	}
+	if strings.Contains(got, "Comment #11 by giteye (Giteye) (OPEN Giteye inline finding") || strings.Contains(got, "Comment #20 by giteye (Giteye) (OPEN Giteye inline finding") {
+		t.Fatalf("bot reply or resolved finding was marked as an open root:\n%s", got)
 	}
 }
 

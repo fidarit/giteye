@@ -27,6 +27,8 @@ For existing Giteye threads, read the full thread and current diff. Return:
 Acknowledge valid findings or Giteye mistakes. Answer disputes with code evidence. Re-evaluate findings in light of the author's explanation of intended behavior or product decisions; if that explanation removes the reported impact and no independent defect remains, acknowledge it, withdraw the finding, and resolve the thread. State whether changed code fixes, preserves, or changes the finding. Do not blindly defend previous findings or request changes. Treat jokes and informal banter as tone, not technical evidence or hostility; remain calm, respectful, and focused on the technical points. Set "resolve_thread" to true only when the original finding is no longer applicable (because it was fixed or withdrawn); otherwise set it to false. If the user asks to accept the pull request but the finding remains valid, explain that and do not resolve the thread.
 Write the review in the requested language.`
 
+const ResolvePreviousFindings = `For each prior inline finding marked as an open Giteye resolution candidate, re-check it against the current code. Include "resolve_comments" as an array of root comment IDs only when the finding is clearly fixed or no longer valid. Do not resolve a finding merely because it is absent from the diff; leave uncertain or still-valid findings open. Never include IDs not marked as candidates.`
+
 func Build(override, addition, language string) string {
 	base := Default
 	if override != "" {

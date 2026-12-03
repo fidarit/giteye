@@ -233,6 +233,9 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	if len(user) > s.cfg.Limits.ReviewContextBytes && (kind == webhook.TriggerThreadReply || !contextTooLarge) {
 		return llm.Usage{}, fmt.Errorf("review context is %d bytes and exceeds the %d-byte safety limit", len(user), s.cfg.Limits.ReviewContextBytes)
 	}
+	if kind != webhook.TriggerThreadReply && !contextTooLarge && len(unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)) > 0 {
+		system += "\n\n" + prompt.ResolvePreviousFindings
+	}
 	session, tools, toolNames, err := s.discoverMCPTools(ctx)
 	if err != nil {
 		s.log.Warn("MCP unavailable; continuing with diff-only review", "cause", s.safeError(err))
@@ -307,7 +310,15 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	if result.Event == "APPROVE" && len(comments) == 0 {
 		event = gitea.ReviewEventApprove
 	}
-	return result.Usage, s.gitea.CreateReview(ctx, o, r, n, d.PR.Head.SHA, event, result.Summary, comments)
+	if err := s.gitea.CreateReview(ctx, o, r, n, d.PR.Head.SHA, event, result.Summary, comments); err != nil {
+		return result.Usage, err
+	}
+	for _, commentID := range resolvableBotCommentIDs(d.ReviewComments, s.cfg.Gitea.BotUsername, result.ResolveComments) {
+		if err := s.gitea.ResolveReviewComment(ctx, o, r, commentID); err != nil {
+			return result.Usage, err
+		}
+	}
+	return result.Usage, nil
 }
 
 func (s *Service) reviewLargeDiff(ctx context.Context, system, owner, repo string, d contextData, tools []llm.Tool, call func(context.Context, string, map[string]any) (any, error)) (llm.Result, error) {
@@ -324,6 +335,9 @@ func (s *Service) reviewLargeDiff(ctx context.Context, system, owner, repo strin
 	}
 	s.log.Info("reviewing oversized diff in segments", "pr", fmt.Sprintf("%s/%s#%d", owner, repo, d.PR.Number), "segments", len(chunks), "context_limit_bytes", s.cfg.Limits.ReviewContextBytes)
 	chunkSystem := system + "\n\nReview this diff segment only. Review every change shown in this segment, but do not make claims about omitted segments or give a pull-request-wide approval."
+	if len(unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)) > 0 {
+		chunkSystem += " Return an empty resolve_comments array because this review does not include the complete diff."
+	}
 	var combined llm.Result
 	combined.Event = "APPROVE"
 	seen := make(map[string]struct{})
@@ -424,6 +438,57 @@ func hasUnresolvedBotComments(comments []gitea.Comment, bot string) bool {
 		}
 	}
 	return false
+}
+
+func resolvableBotCommentIDs(comments []gitea.Comment, bot string, requested []int64) []int64 {
+	eligible := make(map[int64]struct{})
+	for _, comment := range unresolvedBotCommentRoots(comments, bot) {
+		eligible[comment.ID] = struct{}{}
+	}
+	seen := make(map[int64]struct{}, len(requested))
+	var out []int64
+	for _, id := range requested {
+		if _, ok := eligible[id]; !ok {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func unresolvedBotCommentRoots(comments []gitea.Comment, bot string) []gitea.Comment {
+	roots := make(map[string]gitea.Comment)
+	resolved := make(map[string]bool)
+	for _, comment := range comments {
+		if !strings.EqualFold(userName(comment.User), bot) || comment.ID <= 0 || comment.ReviewID <= 0 || comment.Path == "" || comment.Position <= 0 {
+			continue
+		}
+		key := threadKey(comment)
+		if comment.Resolver != nil {
+			resolved[key] = true
+		}
+		root, exists := roots[key]
+		if !exists || (comment.CreatedAt != "" && (root.CreatedAt == "" || comment.CreatedAt < root.CreatedAt)) || (comment.CreatedAt == root.CreatedAt && comment.ID < root.ID) {
+			roots[key] = comment
+		}
+	}
+	var out []gitea.Comment
+	for key, root := range roots {
+		if !resolved[key] {
+			out = append(out, root)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func threadKey(comment gitea.Comment) string {
@@ -597,8 +662,16 @@ func reviewContext(owner, repo string, d contextData, bot string, includeHistory
 	}
 	comments := append(append([]gitea.Comment{}, d.IssueComments...), d.ReviewComments...)
 	sort.SliceStable(comments, func(i, j int) bool { return comments[i].CreatedAt < comments[j].CreatedAt })
+	openBotFindings := make(map[int64]struct{})
+	for _, comment := range unresolvedBotCommentRoots(d.ReviewComments, bot) {
+		openBotFindings[comment.ID] = struct{}{}
+	}
 	for _, c := range comments {
-		fmt.Fprintf(&b, "Comment #%d by %s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), c.Body)
+		marker := ""
+		if _, ok := openBotFindings[c.ID]; ok {
+			marker = " (OPEN Giteye inline finding; re-check before resolving)"
+		}
+		fmt.Fprintf(&b, "Comment #%d by %s%s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), marker, c.Body)
 	}
 	fmt.Fprintf(&b, "\nDiff:\n%s\n", d.Diff)
 	return b.String()

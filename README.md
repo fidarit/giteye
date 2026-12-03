@@ -43,7 +43,7 @@ Create a dedicated bot account and request it as a reviewer on pull requests. Fo
 
 ## Review behavior
 
-- A reviewer request addressed to the bot starts a full review. A re-request starts another review with prior findings and discussion in context. Opening or synchronizing a pull request alone does not trigger a review.
+- A reviewer request addressed to the bot starts a full review. A re-request starts another review with prior findings and discussion in context. During a full review, Giteye can resolve its own prior inline threads when the model confirms the finding is fixed or no longer valid; uncertain, unchanged, and user-authored threads remain open. Opening or synchronizing a pull request alone does not trigger a review.
 - A PR comment triggers a response only when its ID appears in the review-comment API and matches a unique Giteye comment in the same review, file, and diff position. The model sees that thread and the current diff; it can acknowledge an accepted finding, explain a disputed one, or re-check changed code.
 - Duplicate webhook deliveries are suppressed in memory. A newer relevant event for the same PR cancels its active review. `max_concurrent_reviews` limits work across all PRs.
 - Inline comments are posted only when their file and new-side line map to the current diff. Invalid comments are dropped. If valid inline comments exist, the model decides whether a separate summary adds useful information.
