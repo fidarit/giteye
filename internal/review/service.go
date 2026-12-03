@@ -265,7 +265,7 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	if contextTooLarge {
 		result, err = s.reviewLargeDiff(ctx, system, o, r, d, tools, call)
 	} else {
-		result, err = s.ai.Review(ctx, system, user, tools, call)
+		result, err = reviewWithValidation(ctx, system, user, d.Diff, kind == webhook.TriggerThreadReply, tools, call, s.ai.Review)
 	}
 	if err != nil {
 		return result.Usage, err
@@ -341,7 +341,7 @@ func (s *Service) reviewLargeDiff(ctx context.Context, system, owner, repo strin
 		if len(user) > s.cfg.Limits.ReviewContextBytes {
 			return combined, fmt.Errorf("review diff chunk %d of %d exceeds the %d-byte safety limit", i+1, len(chunks), s.cfg.Limits.ReviewContextBytes)
 		}
-		result, err := s.ai.Review(ctx, chunkSystem, user, tools, call)
+		result, err := reviewWithValidation(ctx, chunkSystem, user, diffChunk, false, tools, call, s.ai.Review)
 		combined.Usage = addUsage(combined.Usage, result.Usage)
 		if err != nil {
 			return combined, fmt.Errorf("review diff chunk %d of %d: %w", i+1, len(chunks), err)
@@ -446,6 +446,41 @@ func validateReviewOutput(event, summary string, comments []gitea.InlineComment)
 		return errors.New("AI returned neither a review summary nor valid inline comments")
 	}
 	return nil
+}
+
+func reviewWithValidation(ctx context.Context, system, user, diff string, threadReply bool, tools []llm.Tool, call func(context.Context, string, map[string]any) (any, error), review func(context.Context, string, string, []llm.Tool, func(context.Context, string, map[string]any) (any, error)) (llm.Result, error)) (llm.Result, error) {
+	var totalUsage llm.Usage
+	for attempt := 0; attempt < 2; attempt++ {
+		result, err := review(ctx, system, user, tools, call)
+		totalUsage = addUsage(totalUsage, result.Usage)
+		if err != nil {
+			result.Usage = totalUsage
+			return result, err
+		}
+		comments := diffvalidate.GiteaComments(diff, toDiffComments(result.Comments))
+		valid := validateReviewOutput(result.Event, result.Summary, comments) == nil
+		if threadReply {
+			reply := result.Summary
+			if result.ThreadReply != nil && strings.TrimSpace(*result.ThreadReply) != "" {
+				reply = *result.ThreadReply
+			}
+			valid = strings.TrimSpace(reply) != ""
+		}
+		if valid {
+			result.Usage = totalUsage
+			return result, nil
+		} else if attempt == 0 {
+			if threadReply {
+				system += "\n\nYour previous response could not be published because it contained no thread reply. Retry once and provide a non-empty thread_reply (or summary) answering the active thread."
+			} else {
+				system += "\n\nYour previous response could not be published: it contained neither a summary nor inline comments anchored to valid lines in the supplied diff. Retry once. Use exact repository-relative paths and absolute new-side line numbers present in the diff; if there are no actionable findings, return APPROVE."
+			}
+		}
+	}
+	if threadReply {
+		return llm.Result{Usage: totalUsage}, errors.New("AI returned an empty thread reply after retry")
+	}
+	return llm.Result{Usage: totalUsage}, errors.New("AI returned neither a review summary nor valid inline comments after retry")
 }
 
 func (s *Service) discoverMCPTools(ctx context.Context) (*mcpbridge.Session, []llm.Tool, map[string]string, error) {

@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -47,6 +48,51 @@ func TestValidateReviewOutput(t *testing.T) {
 				t.Fatalf("validateReviewOutput() error = %v, wantErr %v", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestReviewWithValidationRetriesInvalidOutput(t *testing.T) {
+	var calls int
+	var retrySystem string
+	review := func(_ context.Context, system, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error)) (llm.Result, error) {
+		calls++
+		if calls == 2 {
+			retrySystem = system
+			return llm.Result{Event: "APPROVE"}, nil
+		}
+		return llm.Result{Event: "COMMENT"}, nil
+	}
+	result, err := reviewWithValidation(context.Background(), "system", "user", "", false, nil, nil, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("review called %d times, want 2", calls)
+	}
+	if !strings.Contains(retrySystem, "Retry once") {
+		t.Fatalf("retry system prompt %q does not explain the invalid response", retrySystem)
+	}
+	if result.Event != "APPROVE" {
+		t.Fatalf("result event = %q, want APPROVE", result.Event)
+	}
+}
+
+func TestReviewWithValidationAcceptsThreadReply(t *testing.T) {
+	calls := 0
+	review := func(_ context.Context, _, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error)) (llm.Result, error) {
+		calls++
+		reply := "This is a valid thread reply."
+		return llm.Result{Event: "COMMENT", ThreadReply: &reply}, nil
+	}
+	result, err := reviewWithValidation(context.Background(), "system", "user", "", true, nil, nil, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("review called %d times, want 1", calls)
+	}
+	if result.ThreadReply == nil || *result.ThreadReply != "This is a valid thread reply." {
+		t.Fatalf("thread reply = %v, want valid reply", result.ThreadReply)
 	}
 }
 
