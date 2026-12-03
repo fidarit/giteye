@@ -87,8 +87,20 @@ func New(c Config) *Client {
 
 // Review requests a structured review from the model. Callers can improve
 // provider-side prompt caching by keeping stable context before changing input.
-func (c *Client) Review(ctx context.Context, system, user string, tools []Tool, call func(context.Context, string, map[string]any) (any, error)) (Result, error) {
+func (c *Client) Review(ctx context.Context, system, user string, tools []Tool, call func(context.Context, string, map[string]any) (any, error), additionalInstructions ...string) (Result, error) {
+	if len(tools) > 0 {
+		additionalInstructions = append([]string{fmt.Sprintf("Tool-use limit: You may call tools for at most %d rounds. A round may include multiple tool calls. Plan your investigation within this limit; after the final tool results, return the required final JSON without requesting more tools.", c.cfg.MaxToolRounds)}, additionalInstructions...)
+	}
 	messages := []openai.ChatCompletionMessageParamUnion{openai.SystemMessage(system), openai.UserMessage(user)}
+	for _, instruction := range additionalInstructions {
+		if strings.TrimSpace(instruction) != "" {
+			messages = append(messages, openai.SystemMessage(instruction))
+		}
+	}
+	return c.review(ctx, messages, tools, call)
+}
+
+func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, tools []Tool, call func(context.Context, string, map[string]any) (any, error)) (Result, error) {
 	jsonFormat := openai.ResponseFormatJSONObjectParam{Type: "json_object"}
 	usage := Usage{}
 	for round := 0; ; round++ {

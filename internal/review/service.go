@@ -448,10 +448,11 @@ func validateReviewOutput(event, summary string, comments []gitea.InlineComment)
 	return nil
 }
 
-func reviewWithValidation(ctx context.Context, system, user, diff string, threadReply bool, tools []llm.Tool, call func(context.Context, string, map[string]any) (any, error), review func(context.Context, string, string, []llm.Tool, func(context.Context, string, map[string]any) (any, error)) (llm.Result, error)) (llm.Result, error) {
+func reviewWithValidation(ctx context.Context, system, user, diff string, threadReply bool, tools []llm.Tool, call func(context.Context, string, map[string]any) (any, error), review func(context.Context, string, string, []llm.Tool, func(context.Context, string, map[string]any) (any, error), ...string) (llm.Result, error)) (llm.Result, error) {
 	var totalUsage llm.Usage
+	var retryInstruction string
 	for attempt := 0; attempt < 2; attempt++ {
-		result, err := review(ctx, system, user, tools, call)
+		result, err := review(ctx, system, user, tools, call, retryInstruction)
 		totalUsage = addUsage(totalUsage, result.Usage)
 		if err != nil {
 			result.Usage = totalUsage
@@ -471,9 +472,9 @@ func reviewWithValidation(ctx context.Context, system, user, diff string, thread
 			return result, nil
 		} else if attempt == 0 {
 			if threadReply {
-				system += "\n\nYour previous response could not be published because it contained no thread reply. Retry once and provide a non-empty thread_reply (or summary) answering the active thread."
+				retryInstruction = "Your previous response could not be published because it contained no thread reply. Retry once and provide a non-empty thread_reply (or summary) answering the active thread."
 			} else {
-				system += "\n\nYour previous response could not be published: it contained neither a summary nor inline comments anchored to valid lines in the supplied diff. Retry once. Use exact repository-relative paths and absolute new-side line numbers present in the diff; if there are no actionable findings, return APPROVE."
+				retryInstruction = "Your previous response could not be published: it contained neither a summary nor inline comments anchored to valid lines in the supplied diff. Retry once. Use exact repository-relative paths and absolute new-side line numbers present in the diff; if there are no actionable findings, return APPROVE."
 			}
 		}
 	}

@@ -53,11 +53,11 @@ func TestValidateReviewOutput(t *testing.T) {
 
 func TestReviewWithValidationRetriesInvalidOutput(t *testing.T) {
 	var calls int
-	var retrySystem string
-	review := func(_ context.Context, system, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error)) (llm.Result, error) {
+	var retryInstruction string
+	review := func(_ context.Context, _, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error), instructions ...string) (llm.Result, error) {
 		calls++
 		if calls == 2 {
-			retrySystem = system
+			retryInstruction = strings.Join(instructions, " ")
 			return llm.Result{Event: "APPROVE"}, nil
 		}
 		return llm.Result{Event: "COMMENT"}, nil
@@ -69,8 +69,8 @@ func TestReviewWithValidationRetriesInvalidOutput(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("review called %d times, want 2", calls)
 	}
-	if !strings.Contains(retrySystem, "Retry once") {
-		t.Fatalf("retry system prompt %q does not explain the invalid response", retrySystem)
+	if !strings.Contains(retryInstruction, "Retry once") {
+		t.Fatalf("retry instruction %q does not explain the invalid response", retryInstruction)
 	}
 	if result.Event != "APPROVE" {
 		t.Fatalf("result event = %q, want APPROVE", result.Event)
@@ -79,7 +79,7 @@ func TestReviewWithValidationRetriesInvalidOutput(t *testing.T) {
 
 func TestReviewWithValidationAcceptsThreadReply(t *testing.T) {
 	calls := 0
-	review := func(_ context.Context, _, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error)) (llm.Result, error) {
+	review := func(_ context.Context, _, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error), _ ...string) (llm.Result, error) {
 		calls++
 		reply := "This is a valid thread reply."
 		return llm.Result{Event: "COMMENT", ThreadReply: &reply}, nil
