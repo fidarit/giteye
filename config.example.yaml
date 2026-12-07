@@ -4,6 +4,8 @@ gitea:
   url: "https://gitea.example.com"
   token: ""
   bot_username: "giteye"
+  # Exclude automated issue comments from review history.
+  ignored_comment_authors: [] # e.g. ["gitea-actions"]
 
 webhook:
   secret: ""

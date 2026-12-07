@@ -61,6 +61,7 @@ Giteye reads `config.yaml` from the working directory by default. If the file do
 | `gitea.url` | Yes | — | Gitea base URL, including any URL prefix. |
 | `gitea.token` | Yes | — | Bot access token. |
 | `gitea.bot_username` | Yes | — | Username used to identify review requests and bot comments. |
+| `gitea.ignored_comment_authors` | No | `[]` | Usernames whose PR discussion comments are excluded from review history, e.g. `["gitea-actions"]`. Review comments are unaffected. |
 | `webhook.secret` | Yes | — | Secret used to verify webhook signatures. |
 | `ai.base_url` | Yes | — | OpenAI-compatible API base URL, such as `https://api.openai.com/v1`. |
 | `ai.api_key` | Yes | — | API key for the configured AI endpoint. |

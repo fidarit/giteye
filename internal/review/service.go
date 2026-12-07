@@ -195,11 +195,29 @@ func (s *Service) load(ctx context.Context, o, r string, n int64, includeDiscuss
 		if d.IssueComments, err = s.gitea.IssueComments(ctx, o, r, n); err != nil {
 			return d, err
 		}
+		d.IssueComments = filterIssueComments(d.IssueComments, s.cfg.Gitea.IgnoredCommentAuthors)
 	}
 	if d.ReviewComments, err = s.gitea.ReviewComments(ctx, o, r, n, d.Reviews); err != nil {
 		return d, err
 	}
 	return d, nil
+}
+
+func filterIssueComments(comments []gitea.Comment, ignored []string) []gitea.Comment {
+	filtered := make([]gitea.Comment, 0, len(comments))
+	for _, comment := range comments {
+		skip := false
+		for _, author := range ignored {
+			if strings.EqualFold(userName(comment.User), strings.TrimSpace(author)) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			filtered = append(filtered, comment)
+		}
+	}
+	return filtered
 }
 
 func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Trigger, e webhook.Event) (llm.Usage, error) {
@@ -215,7 +233,7 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	omittedHistoryBytes := 0
 	contextTooLarge := false
 	if len(user) > s.cfg.Limits.ReviewContextBytes && includeHistory {
-		d, user, omittedHistory, omittedHistoryBytes = reviewContextWithinLimit(o, r, d, s.cfg.Gitea.BotUsername, s.cfg.Limits.ReviewContextBytes)
+		_, user, omittedHistory, omittedHistoryBytes = reviewContextWithinLimit(o, r, d, s.cfg.Gitea.BotUsername, s.cfg.Limits.ReviewContextBytes)
 		contextTooLarge = len(user) > s.cfg.Limits.ReviewContextBytes
 		if omittedHistory > 0 {
 			s.log.Warn("omitted review history entries to reduce context size", "pr", fmt.Sprintf("%s/%s#%d", o, r, n), "count", omittedHistory, "bytes", omittedHistoryBytes)

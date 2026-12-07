@@ -155,6 +155,17 @@ func TestReviewContextPutsHistoryBeforeDiff(t *testing.T) {
 	}
 }
 
+func TestFilterIssueComments(t *testing.T) {
+	comments := []gitea.Comment{
+		{ID: 1, User: gitea.User{Login: "CI-Bot"}},
+		{ID: 2, User: gitea.User{Login: "alice"}},
+	}
+	filtered := filterIssueComments(comments, []string{"ci-bot"})
+	if len(filtered) != 1 || filtered[0].ID != 2 {
+		t.Fatalf("unexpected filtered comments: %+v", filtered)
+	}
+}
+
 func TestSplitDiffPreservesChangedLineAnchors(t *testing.T) {
 	diff := "diff --git a/main.go b/main.go\nindex 000..111 100644\n--- a/main.go\n+++ b/main.go\n" +
 		"@@ -1,2 +1,3 @@\n package main\n+func first() {}\n \n" +

@@ -72,9 +72,10 @@ func (l Limits) WithDefaults() Limits {
 }
 
 type Gitea struct {
-	URL         string `yaml:"url"`
-	Token       string `yaml:"token"`
-	BotUsername string `yaml:"bot_username"`
+	URL                   string   `yaml:"url"`
+	Token                 string   `yaml:"token"`
+	BotUsername           string   `yaml:"bot_username"`
+	IgnoredCommentAuthors []string `yaml:"ignored_comment_authors"`
 }
 type Webhook struct {
 	Secret string `yaml:"secret"`
