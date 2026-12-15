@@ -42,7 +42,7 @@ func TestHandlerRejectsBadSignature(t *testing.T) {
 }
 
 func TestClassifyStrictTriggers(t *testing.T) {
-	event, err := Decode([]byte(`{"action":"created","is_pull":true,"comment":{"id":7782,"body":"точно?","user":{"login":"mullayanov"}},"sender":{"login":"mullayanov"}}`))
+	event, err := Decode([]byte(`{"action":"created","is_pull":true,"comment":{"id":7782,"body":"Are you sure?","user":{"login":"mullayanov"}},"sender":{"login":"mullayanov"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

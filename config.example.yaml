@@ -26,7 +26,7 @@ log_api_requests: false   # log AI/MCP request metadata; prompt, tool arguments,
 notify_on_failure: true
 max_concurrent_reviews: 4
 max_tool_rounds: 6
-review_language: "ru"
+review_language: "en"
 system_prompt_override: "" # replace the complete default prompt
 system_prompt_addition: "" # append extra instructions to the selected prompt
 

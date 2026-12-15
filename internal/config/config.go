@@ -112,7 +112,7 @@ func Defaults() Config {
 		MaxConcurrentReviews: 4,
 		MaxToolRounds:        6,
 		Limits:               DefaultLimits(),
-		ReviewLanguage:       "ru",
+		ReviewLanguage:       "en",
 	}
 }
 

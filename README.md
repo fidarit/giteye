@@ -1,99 +1,139 @@
 # Giteye
 
-Giteye is a self-hosted AI reviewer for Gitea. It reviews a pull request only after its bot account is requested as a reviewer. It can also respond when someone replies to a comment in an active Giteye review thread. Pushes and pull request open/sync events do not start reviews.
+Giteye is a self-hosted AI code reviewer for Gitea. It gives teams using Gitea a way to run reviews with their own OpenAI-compatible model endpoint and decide exactly when a review starts: request the Giteye bot as a reviewer on a pull request.
+
+Unlike a one-shot diff commenter, Giteye keeps review findings connected to their inline discussion threads. It can respond to a developer's reply, re-check a finding on a later review, and resolve its own thread when the issue is fixed or withdrawn.
+
+## Features
+
+- **On-demand reviews for Gitea.** A reviewer request starts a review. Opening or updating a pull request does not trigger one by itself.
+- **Review threads with follow-up.** Giteye posts native Gitea reviews and inline comments, answers replies in its own threads, and can resolve findings that no longer apply.
+- **Large pull request support.** Oversized diffs are split into bounded segments. Findings are combined and checked against the current diff before posting.
+- **Bring your own model.** Connect any provider that supports OpenAI-compatible Chat Completions. Choose the review language and add or replace review instructions.
+- **Optional MCP tools.** Connect a Streamable HTTP MCP server to provide read-only tools to the model, with explicit opt-in for other tools.
+- **Self-hosted and configurable.** Run with Docker Compose, configure repositories independently, and set a limit on concurrent reviews.
+
+## How it works
+
+1. Gitea sends a signed webhook when the bot is requested as a reviewer, or when someone replies to an active Giteye inline thread.
+2. Giteye verifies the webhook signature, fetches the pull request context from Gitea, and sends the relevant diff and discussion to the configured model endpoint.
+3. Giteye validates inline comment locations against the current diff, then posts a native review, replies in a thread, or resolves an eligible Giteye finding.
+
+Giteye does not clone repositories or store reviews in a database. See [Security and privacy](#security-and-privacy) for the data flow and trust boundaries.
 
 ## Requirements
 
-- Gitea **1.27.0 or newer**. Giteye uses the API endpoint for replying to pull request review comments, added in [Gitea 1.27.0](https://blog.gitea.com/release-of-1.27.0/).
-- A reachable Gitea instance and a bot account with repository read access and permission to create pull reviews and issue comments.
-- An OpenAI-compatible Chat Completions endpoint, API key, and model.
-- Docker Compose, or Go **1.27** to build and run from source.
+- Gitea **1.27.0 or newer**. Giteye uses the review-comment reply API introduced in that release.
+- A reachable Gitea server and a dedicated bot account with access to the repositories it will review.
+- An OpenAI-compatible Chat Completions endpoint, API key, and model name.
+- Docker Compose. Building from source requires Go **1.27**.
 
-## Quick start with Docker Compose
+## Quick start
+
+### 1. Create a Gitea bot
+
+Create a dedicated account, for example `giteye`, and grant it access to the repositories it should review. For a classic Gitea access token, Giteye uses these scopes:
+
+- `read:repository` and `write:repository` to read pull requests and post reviews and inline comments.
+- `read:issue` and `write:issue` to read discussion and reply to comments.
+
+Create a token for the bot and keep it private.
+
+### 2. Configure Giteye
+
+Clone the repository, then create the local environment and configuration files:
 
 ```sh
 cp .env.example .env
 cp config.example.yaml config.yaml
 ```
 
-Set `GITEA_URL`, `GITEA_TOKEN`, `GITEA_BOT_USERNAME`, `WEBHOOK_SECRET`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL` in `.env`. Then run:
+Edit `.env` and set `GITEA_URL`, `GITEA_TOKEN`, `GITEA_BOT_USERNAME`, `WEBHOOK_SECRET`, `AI_BASE_URL`, `AI_API_KEY`, and `AI_MODEL`. Use a long random webhook secret, for example `openssl rand -hex 32`. Keep `.env` and `config.yaml` out of source control.
+
+The included Compose file mounts `config.yaml` at `/app/config.yaml`. Environment variables in `.env` override matching YAML settings. To configure everything through environment variables, remove that volume entry from `compose.yaml`.
+
+Start the service and check its logs:
 
 ```sh
 docker compose up -d
 docker compose logs -f giteye
 ```
 
-Compose mounts `config.yaml` into the container. To run with environment variables only, remove the `config.yaml` volume entry from `compose.yaml`. At the application level, the YAML file is optional.
+Giteye listens on port `8080` by default. `GET /healthz` is the liveness endpoint.
 
-The service listens on port `8080` by default. Configure Gitea to send webhooks to `https://<your-host>/webhook`; `GET /healthz` is the liveness endpoint.
+### 3. Add the Gitea webhook
 
-## Gitea setup
-
-Create a Gitea webhook at repository settings (`/:owner/:repo/settings/hooks`), or use an organization or system webhook to cover multiple repositories:
+In repository settings, open **Webhooks** and add a Gitea webhook with:
 
 - Target URL: `https://<your-host>/webhook`
 - HTTP method: `POST`
 - Content type: `application/json`
-- Secret: the value of `WEBHOOK_SECRET` or `webhook.secret`
+- Secret: the same value as `WEBHOOK_SECRET`
 - Events: **Pull Request Review Request** and **Pull Request Comments**
 
-The corresponding event types are `pull_request_review_request` and `pull_request_comment`. The first starts a review only when `action` is `review_requested` and the requested reviewer is the configured bot. A created PR comment is checked against the current review comments and only handled when it belongs to an inline thread started by Giteye. `pull_request_review_comment` describes a submitted review, not an individual thread reply. `pull_request_sync` is not needed. Gitea signs the raw request body with HMAC-SHA256; Giteye verifies `X-Gitea-Signature` before decoding it.
+Use a reachable HTTPS URL and allow Gitea to connect to it. An organization or system webhook can cover multiple repositories.
 
-Create a dedicated bot account and request it as a reviewer on pull requests. For a classic access token, the required scopes are `read:repository`, `write:repository`, `read:issue`, and `write:issue`. The bot must also have access to each repository. Giteye reads pull request metadata, diff, reviews, and discussion comments through the Gitea API. It posts formal reviews, inline comments, thread replies, and—when enabled—a short failure comment.
+### 4. Request the first review
 
-## Review behavior
+Open a pull request and request the `giteye` account as a reviewer. Giteye starts a review only when it receives the `review_requested` action for that bot. A new commit or pull request update alone does not start another review. Re-request the bot to review updated code.
 
-- A reviewer request addressed to the bot starts a full review. A re-request starts another review with prior findings and discussion in context. During a full review, Giteye can resolve its own prior inline threads when the model confirms the finding is fixed or no longer valid; uncertain, unchanged, and user-authored threads remain open. Opening or synchronizing a pull request alone does not trigger a review.
-- A PR comment triggers a response only when its ID appears in the review-comment API and matches a unique Giteye comment in the same review, file, and diff position. The model sees that thread and the current diff; it can acknowledge an accepted finding, explain a disputed one, or re-check changed code.
-- Duplicate webhook deliveries are suppressed in memory. A newer relevant event for the same PR cancels its active review. `max_concurrent_reviews` limits work across all PRs.
-- Inline comments are posted only when their file and new-side line map to the current diff. Invalid comments are dropped. If valid inline comments exist, the model decides whether a separate summary adds useful information.
-- `notify_on_failure` defaults to `true`; it controls the generic PR note posted after a hard failure. The detailed cause is written to the service log.
+When a developer replies to a Giteye inline comment, the **Pull Request Comments** webhook lets Giteye continue that thread. Giteye checks the comment ID against current review comments before sending it to the model.
 
 ## Configuration
 
-Giteye reads `config.yaml` from the working directory by default. If the file does not exist, it starts from defaults and environment variables. If present, YAML is loaded first and supported environment variables override it. Invalid YAML and unknown YAML keys are fatal errors. The webhook secret and the Gitea/AI connection settings are required.
+Giteye reads `config.yaml` in its working directory by default. If the file is absent, configuration can be supplied through environment variables. YAML is loaded first and supported environment variables override it. Unknown YAML keys, malformed YAML, and invalid required URLs stop startup. The webhook secret and Gitea and AI connection settings are required.
 
-### Settings
+See [config.example.yaml](config.example.yaml) and [.env.example](.env.example) for copyable examples.
 
-| YAML key | Required | Default | Purpose |
+### Global settings
+
+| YAML key | Required | Default | Description |
 | --- | --- | --- | --- |
 | `listen_addr` | No | `:8080` | HTTP listen address. |
-| `gitea.url` | Yes | — | Gitea base URL, including any URL prefix. |
+| `gitea.url` | Yes | — | Gitea base URL. A URL prefix is supported. |
 | `gitea.token` | Yes | — | Bot access token. |
-| `gitea.bot_username` | Yes | — | Username used to identify review requests and bot comments. |
-| `gitea.ignored_comment_authors` | No | `[]` | Usernames whose PR discussion comments are excluded from review history, e.g. `["gitea-actions"]`. Review comments are unaffected. |
-| `webhook.secret` | Yes | — | Secret used to verify webhook signatures. |
+| `gitea.bot_username` | Yes | — | Username used to identify reviewer requests and Giteye comments. |
+| `gitea.ignored_comment_authors` | No | `[]` | Usernames excluded from pull request discussion context. Inline review comments are unaffected. |
+| `webhook.secret` | Yes | — | Secret for verifying Gitea webhook signatures. |
 | `ai.base_url` | Yes | — | OpenAI-compatible API base URL, such as `https://api.openai.com/v1`. |
-| `ai.api_key` | Yes | — | API key for the configured AI endpoint. |
-| `ai.model` | Yes | — | Model name sent to the Chat Completions API. |
-| `mcp.url` | No | Empty (disabled) | Streamable HTTP URL for an optional MCP server. |
-| `mcp.token` | No | Empty | Optional token sent to the MCP server. |
-| `mcp.auth_header` | No | `Authorization` when a token is set | Header name for `mcp.token`. For `Authorization`, a token without a scheme is sent as `Bearer <token>`. |
-| `mcp.allowed_tools` | No | Empty | Exact MCP tool names explicitly allowed even when they are not marked read-only by the server. |
-| `log_api_requests` | No | `false` | Log metadata for each AI and MCP request. Prompts, diffs, tool arguments, and results are omitted. |
-| `notify_on_failure` | No | `true` | Post a generic PR comment after a hard review failure. |
-| `max_concurrent_reviews` | No | `4` | Maximum number of active reviews across all PRs. Values below 1 use the default. |
-| `max_tool_rounds` | No | `6` | Maximum number of AI rounds that may request MCP tools. Values below 1 use the default. |
-| `review_language` | No | `ru` | Language for review output. |
-| `system_prompt_override` | No | Empty | Replace the complete default system prompt. |
-| `system_prompt_addition` | No | Empty | Append instructions after the selected system prompt. |
-| `repositories` | No | Empty | Per-repository settings keyed by `owner/repo`. |
+| `ai.api_key` | Yes | — | API key for the model endpoint. |
+| `ai.model` | Yes | — | Model name sent to Chat Completions. |
+| `review_language` | No | `en` | Language requested for review output. |
+| `system_prompt_override` | No | Empty | Replaces the built-in system prompt. Use only if you intend to provide all review and output-format instructions yourself. |
+| `system_prompt_addition` | No | Empty | Appends instructions to the built-in or replacement system prompt. |
+| `notify_on_failure` | No | `true` | Whether to post a generic pull request comment after a hard review failure. Details remain in service logs. |
+| `max_concurrent_reviews` | No | `4` | Maximum active reviews across all pull requests. Values below 1 use the default. |
+| `max_tool_rounds` | No | `6` | Maximum model rounds that may request MCP tools. Values below 1 use the default. |
+| `log_api_requests` | No | `false` | Logs request metadata for AI and MCP calls. It does not log prompts, diffs, arguments, or results. |
 
-All byte and MCP discovery limits are under `limits`. Values are bytes unless the key says otherwise. A value below 1 uses the default; limits cannot be disabled with zero.
+### MCP settings
 
-| YAML key | Default | Purpose |
+| YAML key | Required | Default | Description |
+| --- | --- | --- | --- |
+| `mcp.url` | No | Empty (disabled) | Streamable HTTP endpoint for the MCP server. |
+| `mcp.token` | No | Empty | Optional credential sent to the MCP server. |
+| `mcp.auth_header` | No | `Authorization` when a token is set | HTTP header for `mcp.token`. If this is `Authorization` and the token has no space, Giteye prefixes it with `Bearer `. |
+| `mcp.allowed_tools` | No | `[]` | Exact tool names allowed even when the server does not mark them read-only. This explicitly opts those tools in. |
+
+### Request and MCP limits
+
+All byte limits are bytes. Values below 1 use the default, so limits cannot be disabled with zero.
+
+| YAML key | Default | Description |
 | --- | ---: | --- |
-| `limits.webhook_payload_bytes` | `2097152` (2 MiB) | Maximum signed webhook body size. |
-| `limits.review_context_bytes` | `262144` (256 KiB) | Maximum PR context sent to the AI endpoint. |
-| `limits.gitea_review_comments_bytes` | `33554432` (32 MiB) | Maximum response size for each inline review-comment API page. |
-| `limits.mcp_tool_result_bytes` | `65536` (64 KiB) | Maximum result size forwarded from an MCP tool to the model. |
-| `limits.mcp_tool_list_pages` | `32` | Maximum pages read during MCP tool discovery. |
-| `limits.mcp_discovered_tools` | `256` | Maximum tools accepted from MCP discovery. |
-| `limits.mcp_exposed_tools` | `128` | Maximum tool schemas sent to the model. |
-| `limits.mcp_tool_schema_bytes` | `65536` (64 KiB) | Maximum size of one MCP tool schema. |
-| `limits.mcp_total_schema_bytes` | `262144` (256 KiB) | Maximum combined size of schemas sent to the model. |
+| `limits.webhook_payload_bytes` | 2 MiB | Maximum webhook body accepted for signature verification. |
+| `limits.review_context_bytes` | 256 KiB | Maximum pull request context sent to the model. Large diffs are segmented within this budget. |
+| `limits.gitea_review_comments_bytes` | 32 MiB | Maximum response size for each Gitea inline review-comment API page. |
+| `limits.mcp_tool_result_bytes` | 64 KiB | Maximum MCP result passed to the model. Oversized results are replaced with a bounded error. |
+| `limits.mcp_tool_list_pages` | 32 | Maximum pages fetched during MCP tool discovery. |
+| `limits.mcp_discovered_tools` | 256 | Maximum tools accepted from MCP discovery. |
+| `limits.mcp_exposed_tools` | 128 | Maximum tool definitions sent to the model. |
+| `limits.mcp_tool_schema_bytes` | 64 KiB | Maximum size of one discovered tool schema. |
+| `limits.mcp_total_schema_bytes` | 256 KiB | Maximum combined size of schemas sent to the model. |
 
-Per-repository entries support `review_language`, `system_prompt_override`, `system_prompt_addition`, and `notify_on_failure`. A repository value overrides the corresponding global setting; omitted values inherit it. Example:
+### Per-repository settings
+
+Repository overrides are keyed by exact `owner/repository` name. They can set `review_language`, `system_prompt_override`, `system_prompt_addition`, and `notify_on_failure`. Omitted values inherit the global setting.
 
 ```yaml
 repositories:
@@ -105,9 +145,9 @@ repositories:
 
 ### Environment variables
 
-These variables override the corresponding global YAML setting:
+These variables override global settings in YAML:
 
-| Variable | YAML key |
+| Environment variable | YAML setting |
 | --- | --- |
 | `GITEYE_LISTEN_ADDR` | `listen_addr` |
 | `GITEA_URL` | `gitea.url` |
@@ -117,67 +157,84 @@ These variables override the corresponding global YAML setting:
 | `AI_BASE_URL` | `ai.base_url` |
 | `AI_API_KEY` | `ai.api_key` |
 | `AI_MODEL` | `ai.model` |
+| `REVIEW_LANGUAGE` | `review_language` |
 | `MCP_URL` | `mcp.url` |
 | `MCP_TOKEN` | `mcp.token` |
 | `MCP_AUTH_HEADER` | `mcp.auth_header` |
-| `MCP_ALLOWED_TOOLS` | `mcp.allowed_tools` (comma-separated) |
-| `GITEYE_LOG_API_REQUESTS` | `log_api_requests` (`true`/`false`) |
-| `REVIEW_LANGUAGE` | `review_language` |
+| `MCP_ALLOWED_TOOLS` | `mcp.allowed_tools`, comma-separated |
+| `GITEYE_LOG_API_REQUESTS` | `log_api_requests`, `true` or `false` |
 
-There are no environment overrides for prompts, notification policy, concurrency, tool rounds, or per-repository settings; configure those in YAML. See [config.example.yaml](config.example.yaml) and [.env.example](.env.example) for complete examples.
+Prompts, failure notification policy, concurrency, tool rounds, limits, and repository overrides are configured in YAML only.
+
+## Container images and updates
+
+Images are published to `ghcr.io/fidarit/giteye` for `linux/amd64` and `linux/arm64`.
+Use `v1` for the latest stable v1 release, or pin an exact tag such as `v1.0`.
+The default branch publishes `edge`; prereleases use their exact version tag.
+
+After changing the image tag, run:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+## Model providers
+
+Giteye uses the OpenAI Chat Completions API through an OpenAI-compatible endpoint. Set `ai.base_url`, `ai.api_key`, and `ai.model` for the provider you choose. Compatibility depends on the provider supporting the request fields used by Giteye, including JSON object output and, when MCP is enabled, function tool calls. No provider is bundled with Giteye.
+
+## MCP integration
+
+MCP is optional. Leave `mcp.url` empty to disable it. When configured, Giteye connects over Streamable HTTP and discovers tools through `tools/list`. By default, only tools marked with the MCP `readOnlyHint` annotation are offered to the model. Exact tool names in `mcp.allowed_tools` explicitly opt in tools without that annotation.
+
+Treat the MCP server and its tool descriptions as trusted inputs. An annotation is not a security boundary. Giteye sends selected tool arguments to that server and sends returned results to the model endpoint. Avoid exposing write-capable tools unless you deliberately allow them and accept the consequences. Discovery or connection failures are logged and the review continues without MCP tools.
 
 ## Data flow and storage
 
 ```text
-Gitea webhook ──signed event──> Giteye ──PR data and diff──> Gitea API
-                                   │
-                                   ├──prompt, diff, history/thread──> configured AI endpoint
-                                   ├──discovered tool calls/results──> optional MCP server
-                                   └──review, replies, failure note──> Gitea API
+Gitea webhook ──> Giteye ──PR context and diff──> Gitea API
+                       ├──review context──> model endpoint
+                       ├──tool arguments/results──> optional MCP server and model
+                       └──reviews, replies, resolutions──> Gitea API
 ```
 
-- Giteye accepts the webhook body in memory, verifies its signature, and ignores unrelated events. It does not store webhook payloads or clone repositories.
-- For a full review, Giteye fetches PR metadata, the current diff, prior reviews, inline review comments, and PR discussion. It sends that context with the system prompt to the configured AI endpoint. For a thread reply, it sends the current diff, PR metadata, and active thread.
-- The AI endpoint receives PR content. If MCP is configured, Giteye discovers its tools and provides them to the model. Selected tool calls, their arguments, and returned results are part of the AI conversation; the MCP server may also process or forward them according to its implementation.
-- Giteye has no database or persistent review cache. Active review context exists in process memory while work runs. Delivery IDs are kept in memory and entries older than 24 hours are pruned when another review event is accepted; a process restart clears the cache.
-- Reviews and comments posted by Giteye are stored by Gitea. AI and MCP providers may retain requests or tool data under their own policies. Choose endpoints and provider settings appropriate for the code and discussion data in your repositories.
-- Logs go to standard output. They include PR identifiers, event type, duration, tool-call counts, token usage when available, and failure causes. Set `log_api_requests` or `GITEYE_LOG_API_REQUESTS` to `true` to log metadata for each AI and MCP request, including duration, payload sizes, status, and available token usage. Request and response contents, prompts, diffs, tool arguments, and MCP results are not logged. Configured credentials are redacted from error messages.
-- The `limits` section controls request and context sizes, MCP discovery, and tool schemas/results. Defaults are shown above.
+Giteye holds incoming webhooks and review context in process memory. It has no database, does not clone repositories, and does not persist request payloads or model conversations. Delivery deduplication state is also in memory and is cleared on restart. Gitea stores the reviews and comments Giteye posts.
 
-## MCP
+The model endpoint receives pull request metadata, diffs, review history, discussion and inline comments, and the configured system instructions. A thread reply sends the current diff, pull request metadata, and the active thread. When MCP is enabled, tool definitions go to the model, selected arguments go to the MCP server, and returned results go back to the model. Provider retention depends on each service's policies.
 
-MCP is optional. An empty `mcp.url` disables it; reviews then use webhook and Gitea API context only. When enabled, Giteye connects over Streamable HTTP and discovers tools with `tools/list`. By default, only tools declaring the MCP `readOnlyHint` annotation are offered to the model. Add exact names to `mcp.allowed_tools` only when you trust those tools and intend to allow them; this also opts in tools without a read-only annotation. Tool names and schemas are not hardcoded. MCP connection or discovery failures are logged and the review continues without tools.
+Logs go to standard output and include operational metadata and failure causes. Optional API request logging adds request metadata such as size, status, duration, and token counts. Prompts, diffs, tool arguments, and results are not logged. Configured credentials are redacted from error messages.
 
-Treat the configured MCP endpoint as trusted: tool annotations are supplied by that server and are not a security boundary. Giteye sends tool arguments to the selected MCP server and sends returned results to the AI endpoint. Do not configure an MCP server with write-capable tools unless you explicitly allow them and accept that risk.
+## Security and privacy
 
-## Run from source
+Giteye verifies the raw webhook body with HMAC-SHA256 using `X-Gitea-Signature` before decoding it. The webhook size is bounded. The built-in prompt treats pull request content and tool output as untrusted input, but this instruction is not a sandbox and cannot guarantee protection from prompt injection.
 
-```sh
-go run ./cmd/giteye
-```
+Self-hosting controls where Giteye runs, but it does not control data retention at external model providers or MCP servers. Review content can include private source code and internal discussion. Select providers and retention settings appropriate for that data.
 
-The `-config` flag can select a YAML file; it defaults to `config.yaml` and is optional if all required settings are supplied through environment variables.
+Use a dedicated Gitea bot with access only to repositories it should review. Keep credentials out of source control and use HTTPS for webhook delivery. By default, MCP exposes only tools marked with `readOnlyHint`, but server annotations are not a security boundary. Only configure MCP servers and tools you trust. Giteye does not modify repository source code.
 
-## Docker
+## Troubleshooting
 
-```sh
-docker build -t giteye .
-docker run --rm -p 8080:8080 --env-file .env giteye
-```
-
-To provide YAML configuration to the container, mount it at `/app/config.yaml`:
-
-```sh
-docker run --rm -p 8080:8080 --env-file .env \
-  -v "$PWD/config.yaml:/app/config.yaml:ro" giteye
-```
+- **No review starts.** Confirm Gitea sends **Pull Request Review Request**, the requested reviewer matches `gitea.bot_username`, and the event action is `review_requested`. Opening or synchronizing a pull request is not a trigger.
+- **A thread reply gets no response.** Confirm **Pull Request Comments** is enabled. Giteye responds only when the comment belongs to an active inline review thread started by Giteye.
+- **Gitea rejects a webhook.** Confirm the webhook secret matches and Gitea sends the `X-Gitea-Signature` header for the raw request body.
+- **The model request fails.** Check the endpoint URL, API key, model name, provider support for Chat Completions JSON output, and the service logs.
+- **An inline finding is missing.** Giteye posts comments only when the file and new-side line resolve to the current diff. Invalid anchors are dropped.
+- **A pull request exceeds context limits.** Giteye segments large diffs, but pull request metadata and history still need to fit within `limits.review_context_bytes`.
 
 ## Development
 
 ```sh
 go test ./...
+go vet ./...
 go build ./cmd/giteye
 ```
+
+To run locally, provide the required environment variables or a `config.yaml`, then use:
+
+```sh
+go run ./cmd/giteye
+```
+
+The `-config` flag selects a YAML file. It defaults to `config.yaml`, which is optional when all required settings are provided through environment variables.
 
 ## License
 
