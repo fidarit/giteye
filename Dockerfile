@@ -1,13 +1,18 @@
-FROM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+RUN addgroup -S giteye && adduser -S -G giteye giteye
 RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/giteye ./cmd/giteye
+COPY cmd/ cmd/
+COPY internal/ internal/
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/giteye ./cmd/giteye
 
-FROM alpine:3.22
-RUN addgroup -S giteye && adduser -S -G giteye giteye && apk add --no-cache ca-certificates
+FROM scratch
 WORKDIR /app
+COPY --from=build /etc/passwd /etc/group /etc/
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/giteye /usr/local/bin/giteye
 USER giteye
 EXPOSE 8080

@@ -1,4 +1,6 @@
-.git
-.env
-config.yaml
-giteye
+**
+!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+**/*_test.go
