@@ -1,5 +1,9 @@
 # Giteye
 
+[![CI](https://github.com/fidarit/giteye/actions/workflows/publish-image.yml/badge.svg)](https://github.com/fidarit/giteye/actions/workflows/publish-image.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Gitea 1.27+](https://img.shields.io/badge/Gitea-1.27.0%2B-609926)](https://github.com/go-gitea/gitea/releases/tag/v1.27.0)
+
 Giteye is a self-hosted AI code reviewer for Gitea. It gives teams using Gitea a way to run reviews with their own OpenAI-compatible model endpoint and decide exactly when a review starts: request the Giteye bot as a reviewer on a pull request.
 
 Unlike a one-shot diff commenter, Giteye keeps review findings connected to their inline discussion threads. It can respond to a developer's reply, re-check a finding on a later review, and resolve its own thread when the issue is fixed or withdrawn.
@@ -19,7 +23,7 @@ Unlike a one-shot diff commenter, Giteye keeps review findings connected to thei
 2. Giteye verifies the webhook signature, fetches the pull request context from Gitea, and sends the relevant diff and discussion to the configured model endpoint.
 3. Giteye validates inline comment locations against the current diff, then posts a native review, replies in a thread, or resolves an eligible Giteye finding.
 
-Giteye does not clone repositories or store reviews in a database. See [Security and privacy](#security-and-privacy) for the data flow and trust boundaries.
+Giteye does not clone repositories or store reviews in a database. See [Data flow and storage](#data-flow-and-storage), [Security and privacy](#security-and-privacy), and [SECURITY.md](SECURITY.md) for operational security details and vulnerability reporting.
 
 ## Requirements
 
@@ -210,6 +214,14 @@ Giteye verifies the raw webhook body with HMAC-SHA256 using `X-Gitea-Signature` 
 Self-hosting controls where Giteye runs, but it does not control data retention at external model providers or MCP servers. Review content can include private source code and internal discussion. Select providers and retention settings appropriate for that data.
 
 Use a dedicated Gitea bot with access only to repositories it should review. Keep credentials out of source control and use HTTPS for webhook delivery. By default, MCP exposes only tools marked with `readOnlyHint`, but server annotations are not a security boundary. Only configure MCP servers and tools you trust. Giteye does not modify repository source code.
+
+## Limitations
+
+- **AI reviews are advisory.** Results are probabilistic, can include false positives, and can miss real defects. Quality depends on the selected model. Review findings with a human before acting on them.
+- **Provider compatibility and context are bounded.** The model endpoint must support Chat Completions JSON object output, and MCP tool calling when MCP is enabled. Large diffs are segmented, but context limits still apply and a segment or pull request with oversized metadata can fail. Giteye cannot guarantee a complete analysis.
+- **Review work is in memory.** There is no persistent queue. A restart loses active and waiting jobs and webhook deduplication state. A newer event for the same pull request cancels its active review. Invalid model output gets one validation retry. Gitea or model failures can leave a review incomplete; optional MCP failures continue without MCP tools.
+- **Run one instance for predictable coordination.** Review concurrency and duplicate-delivery suppression are process-local. Multiple replicas do not share a queue or deduplication state and can process retried webhook deliveries more than once.
+- **External services receive review data.** Pull request content goes to the configured model provider, and selected MCP data goes to the configured MCP server. Review [Data flow and storage](#data-flow-and-storage) and [Security and privacy](#security-and-privacy) before enabling these integrations.
 
 ## Troubleshooting
 
