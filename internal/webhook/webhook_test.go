@@ -47,7 +47,10 @@ func TestClassifyStrictTriggers(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := Classify(EventPullRequestComment, event, "giteye"); got != TriggerThreadReply {
-		t.Fatalf("Gitea PR comment payload classified as %q", got)
+		t.Fatalf("Gitea review-thread reply classified as %q", got)
+	}
+	if got := Classify(EventPullRequestReviewComment, event, "giteye"); got != TriggerIgnore {
+		t.Fatalf("review-submission event classified as %q", got)
 	}
 
 	botRequest := Event{Action: "review_requested", RequestedReviewer: User{Login: "giteye"}}

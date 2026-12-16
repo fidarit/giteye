@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"giteye/internal/config"
 	"giteye/internal/diffvalidate"
@@ -337,4 +338,36 @@ func TestReplyLookupRequiresBotCommentAtSameReviewPosition(t *testing.T) {
 	if strings.Index(context, "#11") > strings.Index(context, "#12") || strings.Index(context, "#12") > strings.Index(context, "#13") {
 		t.Errorf("thread replies are not chronological:\n%s", context)
 	}
+}
+
+func TestUnrelatedCommentDoesNotPreemptActiveReview(t *testing.T) {
+	comments := []gitea.Comment{{
+		ID: 11, User: gitea.User{Login: "alice"}, ReviewID: 7, Path: "main.go", Position: 14,
+	}}
+	if isBotThreadReply(webhook.Comment{ID: 11}, "alice", comments, "giteye") {
+		t.Fatal("comment without a Giteye root was accepted as a thread reply")
+	}
+
+	manager := NewManager(1)
+	started := make(chan struct{})
+	canceled := make(chan struct{}, 1)
+	manager.Start(context.Background(), "repo#1", "review", func(ctx context.Context) {
+		close(started)
+		<-ctx.Done()
+		canceled <- struct{}{}
+	})
+	wait(t, started)
+
+	// Invalid thread replies are filtered before Manager.Start, so the active
+	// review must remain running.
+	if isBotThreadReply(webhook.Comment{ID: 11}, "alice", comments, "giteye") {
+		manager.Start(context.Background(), "repo#1", "comment", func(context.Context) {})
+	}
+
+	select {
+	case <-canceled:
+		t.Fatal("unrelated comment canceled the active review")
+	case <-time.After(20 * time.Millisecond):
+	}
+	manager.Shutdown(context.Background())
 }

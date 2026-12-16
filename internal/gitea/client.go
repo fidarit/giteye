@@ -235,6 +235,20 @@ func (c *Client) ReviewComments(ctx context.Context, owner, repo string, number 
 	return out, nil
 }
 
+func (c *Client) ReviewsWithComments(ctx context.Context, owner, repo string, number int64) ([]Review, []Comment, error) {
+	reviews, err := c.Reviews(ctx, owner, repo, number)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	comments, err := c.ReviewComments(ctx, owner, repo, number, reviews)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return reviews, comments, nil
+}
+
 func (c *Client) CreateReview(ctx context.Context, owner, repo string, number int64, commit string, event ReviewEvent, body string, comments []InlineComment) error {
 	if event != ReviewEventComment && event != ReviewEventApprove {
 		return fmt.Errorf("unsupported Gitea review event %q", event)

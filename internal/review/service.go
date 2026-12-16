@@ -108,6 +108,19 @@ func (s *Service) accept(w http.ResponseWriter, r *http.Request, body []byte) {
 		return
 	}
 	key := fmt.Sprintf("%s/%s#%d", owner, repo, n)
+	if kind == webhook.TriggerThreadReply {
+		_, comments, err := s.gitea.ReviewsWithComments(r.Context(), owner, repo, n)
+		if err != nil {
+			s.log.Warn("could not validate PR thread reply", "pr", key, "cause", s.safeError(err))
+			http.Error(w, "temporary Gitea API error", http.StatusServiceUnavailable)
+			return
+		}
+		if !isBotThreadReply(e.Comment, webhook.Username(e.Sender), comments, s.cfg.Gitea.BotUsername) {
+			s.log.Info("PR comment webhook ignored", "pr", key, "comment_id", e.Comment.ID)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
 	delivery := r.Header.Get("X-Gitea-Delivery")
 	if delivery == "" {
 		digest := sha256.Sum256(body)
@@ -188,7 +201,8 @@ func (s *Service) load(ctx context.Context, o, r string, n int64, includeDiscuss
 	if d.Diff, err = s.gitea.Diff(ctx, o, r, n); err != nil {
 		return d, err
 	}
-	if d.Reviews, err = s.gitea.Reviews(ctx, o, r, n); err != nil {
+	d.Reviews, d.ReviewComments, err = s.gitea.ReviewsWithComments(ctx, o, r, n)
+	if err != nil {
 		return d, err
 	}
 	if includeDiscussion {
@@ -196,9 +210,6 @@ func (s *Service) load(ctx context.Context, o, r string, n int64, includeDiscuss
 			return d, err
 		}
 		d.IssueComments = filterIssueComments(d.IssueComments, s.cfg.Gitea.IgnoredCommentAuthors)
-	}
-	if d.ReviewComments, err = s.gitea.ReviewComments(ctx, o, r, n, d.Reviews); err != nil {
-		return d, err
 	}
 	return d, nil
 }
@@ -779,6 +790,11 @@ func resolveThreadReply(eventComment webhook.Comment, actor string, comments []g
 		}
 	}
 	return root, reply, root.ID != 0
+}
+
+func isBotThreadReply(eventComment webhook.Comment, actor string, comments []gitea.Comment, bot string) bool {
+	_, _, ok := resolveThreadReply(eventComment, actor, comments, bot)
+	return ok
 }
 
 func threadContext(root, reply gitea.Comment, comments []gitea.Comment) string {
