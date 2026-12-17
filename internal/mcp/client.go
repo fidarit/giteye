@@ -141,9 +141,9 @@ func List(ctx context.Context, session *Session, maxPages, maxTools int) ([]Tool
 	}
 	return out, nil
 }
-func Call(ctx context.Context, session *Session, name string, args map[string]any) (any, error) {
+func Call(ctx context.Context, session *Session, name string, args map[string]any) (any, bool, error) {
 	if session == nil || session.client == nil {
-		return nil, errors.New("MCP session is not connected")
+		return nil, false, errors.New("MCP session is not connected")
 	}
 	argsBytes := 0
 	if session.logRequests {
@@ -167,12 +167,12 @@ func Call(ctx context.Context, session *Session, name string, args map[string]an
 		logAPIRequest(session.logger, true, "tools/call", started, status, err, attrs)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if res.StructuredContent != nil {
-		return res.StructuredContent, nil
+		return res.StructuredContent, res.IsError, nil
 	}
-	return res.Content, nil
+	return res.Content, res.IsError, nil
 }
 
 func logAPIRequest(logger *slog.Logger, enabled bool, operation string, started time.Time, status string, err error, attrs []any) {

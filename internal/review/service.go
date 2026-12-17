@@ -130,7 +130,7 @@ func (s *Service) accept(w http.ResponseWriter, r *http.Request, body []byte) {
 		started := time.Now()
 		s.log.Info("review started", "pr", key, "kind", kind.String(), "model", s.cfg.AI.Model)
 		usage, err := s.run(ctx, owner, repo, n, kind, e)
-		attrs := []any{"pr", key, "kind", kind.String(), "model", s.cfg.AI.Model, "duration", time.Since(started).Round(time.Millisecond), "tool_calls", usage.ToolCalls, "tool_rounds", usage.ToolRounds, "usage_available", usage.Available}
+		attrs := []any{"pr", key, "kind", kind.String(), "model", s.cfg.AI.Model, "duration", time.Since(started).Round(time.Millisecond), "tool_calls", usage.ToolCalls, "tool_rounds", usage.ToolRounds, "tool_errors", usage.ToolErrors, "tool_results_omitted", usage.ToolResultsOmitted, "tool_round_limit_reached", usage.ToolRoundLimitReached, "usage_available", usage.Available}
 		if usage.Available {
 			attrs = append(attrs,
 				"input_tokens", usage.InputTokens,
@@ -286,11 +286,11 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 			}
 			callCtx, cancel := context.WithTimeout(c, 90*time.Second)
 			defer cancel()
-			value, err := mcpbridge.Call(callCtx, session, actual, args)
+			value, isError, err := mcpbridge.Call(callCtx, session, actual, args)
 			if err != nil {
 				s.log.Warn("MCP tool call failed", "tool", actual, "cause", s.safeError(err))
 			}
-			return value, err
+			return llm.ToolResponse{Value: value, IsError: isError}, err
 		}
 	}
 	var result llm.Result
@@ -527,6 +527,9 @@ func threadKey(comment gitea.Comment) string {
 func addUsage(a, b llm.Usage) llm.Usage {
 	a.ToolCalls += b.ToolCalls
 	a.ToolRounds += b.ToolRounds
+	a.ToolErrors += b.ToolErrors
+	a.ToolResultsOmitted += b.ToolResultsOmitted
+	a.ToolRoundLimitReached = a.ToolRoundLimitReached || b.ToolRoundLimitReached
 	a.InputTokens += b.InputTokens
 	a.OutputTokens += b.OutputTokens
 	a.TotalTokens += b.TotalTokens

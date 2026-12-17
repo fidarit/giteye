@@ -39,13 +39,21 @@ type Result struct {
 }
 
 type Usage struct {
-	ToolCalls    int
-	ToolRounds   int
-	InputTokens  int64
-	OutputTokens int64
-	TotalTokens  int64
-	CachedInput  int64
-	Available    bool
+	ToolCalls             int
+	ToolRounds            int
+	ToolErrors            int
+	ToolResultsOmitted    int
+	ToolRoundLimitReached bool
+	InputTokens           int64
+	OutputTokens          int64
+	TotalTokens           int64
+	CachedInput           int64
+	Available             bool
+}
+
+type ToolResponse struct {
+	Value   any
+	IsError bool
 }
 
 type Tool struct {
@@ -107,6 +115,9 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 	for round := 0; ; round++ {
 		withTools := len(tools) > 0
 		canCallTools := withTools && round < c.cfg.MaxToolRounds
+		if withTools && !canCallTools {
+			usage.ToolRoundLimitReached = true
+		}
 		params := openai.ChatCompletionNewParams{
 			Messages:       messages,
 			Model:          openai.ChatModel(c.cfg.Model),
@@ -119,7 +130,7 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 				}
 				var schema openai.FunctionParameters
 				if err := json.Unmarshal(tool.Function.Parameters, &schema); err != nil {
-					return Result{}, fmt.Errorf("decode MCP tool schema: %w", err)
+					return Result{Usage: usage}, fmt.Errorf("decode MCP tool schema: %w", err)
 				}
 				params.Tools = append(params.Tools, openai.ChatCompletionFunctionTool(openai.FunctionDefinitionParam{
 					Name:        tool.Function.Name,
@@ -174,11 +185,21 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 			}
 			value, callErr := call(ctx, toolCall.Function.Name, args)
 			if callErr != nil {
+				usage.ToolErrors++
 				value = map[string]string{"error": callErr.Error()}
+			} else if response, ok := value.(ToolResponse); ok {
+				if response.IsError {
+					usage.ToolErrors++
+				}
+				value = response.Value
 			}
-			content, err := toolContent(value, c.cfg.MaxToolResultBytes)
+			content, size, err := toolContent(value, c.cfg.MaxToolResultBytes)
 			if err != nil {
 				return Result{Usage: usage}, err
+			}
+			if size > c.cfg.MaxToolResultBytes {
+				usage.ToolResultsOmitted++
+				c.log.Warn("MCP tool result omitted: size limit exceeded", "tool", toolCall.Function.Name, "result_bytes", size, "limit_bytes", c.cfg.MaxToolResultBytes, "round", round+1)
 			}
 			messages = append(messages, openai.ToolMessage(content, toolCall.ID))
 		}
@@ -216,19 +237,19 @@ func (c *Client) logAPIRequest(params openai.ChatCompletionNewParams, round int,
 	c.log.Info("API request", attrs...)
 }
 
-func toolContent(value any, maxBytes int) (string, error) {
+func toolContent(value any, maxBytes int) (string, int, error) {
 	if text, ok := value.(string); ok {
 		if len(text) > maxBytes {
-			return fmt.Sprintf(`{"error":"MCP tool result exceeded the %d-byte limit; request a narrower result"}`, maxBytes), nil
+			return fmt.Sprintf(`{"error":"MCP tool result exceeded the %d-byte limit; request a narrower result"}`, maxBytes), len(text), nil
 		}
-		return text, nil
+		return text, len(text), nil
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
-		return "", fmt.Errorf("encode MCP tool result: %w", err)
+		return "", 0, fmt.Errorf("encode MCP tool result: %w", err)
 	}
 	if len(data) > maxBytes {
-		return fmt.Sprintf(`{"error":"MCP tool result exceeded the %d-byte limit; request a narrower result"}`, maxBytes), nil
+		return fmt.Sprintf(`{"error":"MCP tool result exceeded the %d-byte limit; request a narrower result"}`, maxBytes), len(data), nil
 	}
-	return string(data), nil
+	return string(data), len(data), nil
 }
