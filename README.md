@@ -188,6 +188,8 @@ Giteye uses the OpenAI Chat Completions API through an OpenAI-compatible endpoin
 
 ## MCP integration
 
+Giteye provides an internal tool for short working notes within one model conversation. Notes remain in the conversation and are not shared across separate review conversations or published.
+
 MCP is optional. Leave `mcp.url` empty to disable it. When configured, Giteye connects over Streamable HTTP and discovers tools through `tools/list`. By default, only tools marked with the MCP `readOnlyHint` annotation are offered to the model. Exact tool names in `mcp.allowed_tools` explicitly opt in tools without that annotation.
 
 Treat the MCP server and its tool descriptions as trusted inputs. An annotation is not a security boundary. Giteye sends selected tool arguments to that server and sends returned results to the model endpoint. Avoid exposing write-capable tools unless you deliberately allow them and accept the consequences. Discovery or connection failures are logged and the review continues without MCP tools.

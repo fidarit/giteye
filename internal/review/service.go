@@ -267,7 +267,7 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	}
 	session, tools, toolNames, err := s.discoverMCPTools(ctx)
 	if err != nil {
-		s.log.Warn("MCP unavailable; continuing with diff-only review", "cause", s.safeError(err))
+		s.log.Warn("MCP unavailable; continuing without MCP tools", "cause", s.safeError(err))
 		session, tools, toolNames = nil, nil, nil
 	}
 	if session != nil {
@@ -277,22 +277,7 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 			}
 		}()
 	}
-	var call func(context.Context, string, map[string]any) (any, error)
-	if session != nil {
-		call = func(c context.Context, name string, args map[string]any) (any, error) {
-			actual, ok := toolNames[name]
-			if !ok {
-				return nil, fmt.Errorf("unknown MCP tool")
-			}
-			callCtx, cancel := context.WithTimeout(c, 90*time.Second)
-			defer cancel()
-			value, isError, err := mcpbridge.Call(callCtx, session, actual, args)
-			if err != nil {
-				s.log.Warn("MCP tool call failed", "tool", actual, "cause", s.safeError(err))
-			}
-			return llm.ToolResponse{Value: value, IsError: isError}, err
-		}
-	}
+	tools, call := s.reviewTools(session, tools, toolNames)
 	var result llm.Result
 	if contextTooLarge {
 		result, err = s.reviewLargeDiff(ctx, system, o, r, d, tools, call)
