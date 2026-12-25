@@ -90,6 +90,7 @@ type MCP struct {
 	Token        string   `yaml:"token"`
 	AuthHeader   string   `yaml:"auth_header"`
 	AllowedTools []string `yaml:"allowed_tools"`
+	EnabledTools []string `yaml:"enabled_tools"`
 }
 type RepoOverride struct {
 	ReviewLanguage       string `yaml:"review_language"`
@@ -237,6 +238,14 @@ func applyEnv(c *Config) error {
 		for _, name := range strings.Split(value, ",") {
 			if name = strings.TrimSpace(name); name != "" {
 				c.MCP.AllowedTools = append(c.MCP.AllowedTools, name)
+			}
+		}
+	}
+	if value, ok := os.LookupEnv("MCP_ENABLED_TOOLS"); ok {
+		c.MCP.EnabledTools = []string{}
+		for _, name := range strings.Split(value, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				c.MCP.EnabledTools = append(c.MCP.EnabledTools, name)
 			}
 		}
 	}

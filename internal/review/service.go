@@ -647,11 +647,21 @@ func (s *Service) discoverMCPTools(ctx context.Context) (*mcpbridge.Session, []l
 	for _, name := range s.cfg.MCP.AllowedTools {
 		allowedTools[name] = struct{}{}
 	}
+	var enabledTools map[string]struct{}
+	if s.cfg.MCP.EnabledTools != nil {
+		enabledTools = make(map[string]struct{}, len(s.cfg.MCP.EnabledTools))
+		for _, name := range s.cfg.MCP.EnabledTools {
+			enabledTools[name] = struct{}{}
+		}
+	}
 
 	tools := make([]llm.Tool, 0, len(discovered))
 	toolNames := make(map[string]string, len(discovered))
 	var schemaBytes int
 	for _, discoveredTool := range discovered {
+		if !mcpToolSelected(discoveredTool.Name, enabledTools) {
+			continue
+		}
 		_, explicitlyAllowed := allowedTools[discoveredTool.Name]
 		if !discoveredTool.ReadOnly && !explicitlyAllowed {
 			s.log.Warn("skipping MCP tool without read-only annotation", "tool", discoveredTool.Name)
@@ -687,6 +697,15 @@ func (s *Service) discoverMCPTools(ctx context.Context) (*mcpbridge.Session, []l
 		return nil, nil, nil, nil
 	}
 	return session, tools, toolNames, nil
+}
+
+func mcpToolSelected(name string, enabled map[string]struct{}) bool {
+	if enabled != nil {
+		if _, ok := enabled[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func openAIToolName(name string, used map[string]string) string {

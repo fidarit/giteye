@@ -120,6 +120,7 @@ See [config.example.yaml](config.example.yaml) and [.env.example](.env.example) 
 | `mcp.token` | No | Empty | Optional credential sent to the MCP server. |
 | `mcp.auth_header` | No | `Authorization` when a token is set | HTTP header for `mcp.token`. If this is `Authorization` and the token has no space, Giteye prefixes it with `Bearer `. |
 | `mcp.allowed_tools` | No | `[]` | Exact tool names allowed even when the server does not mark them read-only. This explicitly opts those tools in. |
+| `mcp.enabled_tools` | No | Omitted | Restrict exposed MCP tools to these exact names. An empty list exposes none. Read-only checks and `allowed_tools` still apply. |
 
 ### Request and MCP limits
 
@@ -168,6 +169,7 @@ These variables override global settings in YAML:
 | `MCP_TOKEN` | `mcp.token` |
 | `MCP_AUTH_HEADER` | `mcp.auth_header` |
 | `MCP_ALLOWED_TOOLS` | `mcp.allowed_tools`, comma-separated |
+| `MCP_ENABLED_TOOLS` | `mcp.enabled_tools`, comma-separated; empty exposes no MCP tools |
 | `GITEYE_LOG_API_REQUESTS` | `log_api_requests`, `true` or `false` |
 
 Prompts, failure notification policy, concurrency, tool rounds, limits, and repository overrides are configured in YAML only.
@@ -193,6 +195,8 @@ Giteye uses the OpenAI Chat Completions API through an OpenAI-compatible endpoin
 Giteye provides an internal tool for short working notes within one model conversation. Notes remain in the conversation and are not shared across separate review conversations or published.
 
 MCP is optional. Leave `mcp.url` empty to disable it. When configured, Giteye connects over Streamable HTTP and discovers tools through `tools/list`. By default, only tools marked with the MCP `readOnlyHint` annotation are offered to the model. Exact tool names in `mcp.allowed_tools` explicitly opt in tools without that annotation.
+
+To limit which MCP tools Giteye exposes, set `mcp.enabled_tools`, for example `get_file_contents`, `get_dir_contents`, `issue_read`, and `commit_read`. Omitting the setting leaves eligible tools unrestricted; an empty list exposes none. The filter also applies to tools opted in through `mcp.allowed_tools` and does not change the MCP server or Giteye's internal tools.
 
 Treat the MCP server and its tool descriptions as trusted inputs. An annotation is not a security boundary. Giteye sends selected tool arguments to that server and sends returned results to the model endpoint. Avoid exposing write-capable tools unless you deliberately allow them and accept the consequences. Discovery or connection failures are logged and the review continues without MCP tools.
 

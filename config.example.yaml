@@ -20,6 +20,7 @@ mcp:
   token: ""
   auth_header: "Authorization"
   allowed_tools: []        # explicit opt-in for tools not marked read-only by the MCP server
+  # enabled_tools: [get_file_contents, get_dir_contents, issue_read, commit_read] # omit to expose all eligible tools
 
 log_api_requests: false   # log AI/MCP request metadata; prompt, tool arguments, and results are omitted
 
