@@ -23,6 +23,8 @@ Unlike a one-shot diff commenter, Giteye keeps review findings connected to thei
 2. Giteye verifies the webhook signature, fetches the pull request context from Gitea, and sends the relevant diff and discussion to the configured model endpoint.
 3. Giteye validates inline comment locations against the current diff, then posts a native review, replies in a thread, or resolves an eligible Giteye finding.
 
+Review context includes the PR timeline in chronological order, including push events and their commit IDs, reviews, and inline discussions. Commit messages are included when they can be retrieved from the current PR; commits removed by a force push may appear by ID only.
+
 Giteye does not clone repositories or store reviews in a database. See [Data flow and storage](#data-flow-and-storage), [Security and privacy](#security-and-privacy), and [SECURITY.md](SECURITY.md) for operational security details and vulnerability reporting.
 
 ## Requirements

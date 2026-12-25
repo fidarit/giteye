@@ -190,6 +190,8 @@ type contextData struct {
 	Diff                          string
 	Reviews                       []gitea.Review
 	IssueComments, ReviewComments []gitea.Comment
+	Timeline                      []gitea.TimelineEvent
+	CommitMessages                map[string]string
 	ResolvedSummaries             map[string]string
 }
 
@@ -207,6 +209,18 @@ func (s *Service) load(ctx context.Context, o, r string, n int64, includeDiscuss
 		return d, err
 	}
 	if includeDiscussion {
+		if d.Timeline, err = s.gitea.IssueTimeline(ctx, o, r, n); err != nil {
+			return d, err
+		}
+		for _, event := range d.Timeline {
+			if event.Type == "pull_push" {
+				d.CommitMessages, err = s.gitea.PullCommitMessages(ctx, o, r, n)
+				if err != nil {
+					s.log.Warn("could not load pull request commit messages", "pr", fmt.Sprintf("%s/%s#%d", o, r, n), "cause", s.safeError(err))
+				}
+				break
+			}
+		}
 		if d.IssueComments, err = s.gitea.IssueComments(ctx, o, r, n); err != nil {
 			return d, err
 		}
@@ -402,6 +416,7 @@ func (s *Service) reviewLargeDiff(ctx context.Context, system, owner, repo strin
 		chunkData.Reviews = base.Reviews
 		chunkData.IssueComments = base.IssueComments
 		chunkData.ReviewComments = base.ReviewComments
+		chunkData.Timeline = base.Timeline
 		chunkData.Diff = diffChunk
 		_, user, _, _ := reviewContextWithinLimit(owner, repo, chunkData, s.cfg.Gitea.BotUsername, s.cfg.Limits.ReviewContextBytes)
 		if len(user) > s.cfg.Limits.ReviewContextBytes {
@@ -711,41 +726,14 @@ func reviewContext(owner, repo string, d contextData, bot string, includeHistory
 		fmt.Fprintf(&b, "\nDiff:\n%s\n", d.Diff)
 		return b.String()
 	}
-	b.WriteString("\nPrior reviews and discussion (use as history; do not repeat resolved findings blindly):\n")
-	for _, r := range d.Reviews {
-		fmt.Fprintf(&b, "Review by %s [%s]: %s\n", userName(r.User), r.State, r.Body)
-	}
-	comments := append(append([]gitea.Comment{}, d.IssueComments...), d.ReviewComments...)
-	sort.SliceStable(comments, func(i, j int) bool { return comments[i].CreatedAt < comments[j].CreatedAt })
-	openBotFindings := make(map[int64]struct{})
-	for _, comment := range unresolvedBotCommentRoots(d.ReviewComments, bot) {
-		openBotFindings[comment.ID] = struct{}{}
-	}
-	resolvedThreads := resolvedBotThreads(d.ReviewComments, bot)
-	writtenSummaries := make(map[string]bool)
-	for _, c := range comments {
-		key := threadKey(c)
-		if c.ReviewID > 0 && resolvedThreads[key] && d.ResolvedSummaries[key] != "" {
-			if !writtenSummaries[key] {
-				b.WriteString(d.ResolvedSummaries[key])
-				writtenSummaries[key] = true
-			}
-			continue
-		}
-		marker := ""
-		if _, ok := openBotFindings[c.ID]; ok {
-			marker = " (OPEN Giteye inline finding; do not duplicate if the same issue remains)"
-		} else if resolvedThreads[threadKey(c)] {
-			marker = " (RESOLVED Giteye inline thread)"
-		}
-		b.WriteString(formatReviewComment(c, bot, marker))
-	}
+	b.WriteString("\n")
+	b.WriteString(reviewHistory(d, bot))
 	fmt.Fprintf(&b, "\nDiff:\n%s\n", d.Diff)
 	return b.String()
 }
 
 func formatReviewComment(c gitea.Comment, bot, marker string) string {
-	return fmt.Sprintf("Comment #%d by %s%s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), marker, c.Body)
+	return fmt.Sprintf("Comment ID: %d by %s%s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), marker, c.Body)
 }
 
 func resolvedBotThreads(comments []gitea.Comment, bot string) map[string]bool {
@@ -772,6 +760,7 @@ func resolvedBotThreads(comments []gitea.Comment, bot string) map[string]bool {
 }
 
 func reviewContextWithinLimit(owner, repo string, d contextData, bot string, limit int) (contextData, string, int, int) {
+	d.Timeline = append([]gitea.TimelineEvent(nil), d.Timeline...)
 	d.Reviews = append([]gitea.Review(nil), d.Reviews...)
 	d.IssueComments = append([]gitea.Comment(nil), d.IssueComments...)
 	d.ReviewComments = append([]gitea.Comment(nil), d.ReviewComments...)
@@ -795,6 +784,11 @@ func reviewContextWithinLimit(owner, repo string, d contextData, bot string, lim
 		// Drop the largest history entry first, preserving shorter discussion
 		// that may still help review the current changes.
 		group, index, largest := -1, -1, -1
+		for i, event := range d.Timeline {
+			if len(event.Body) > largest {
+				group, index, largest = 3, i, len(event.Body)
+			}
+		}
 		for i, review := range d.Reviews {
 			if len(review.Body) > largest {
 				group, index, largest = 0, i, len(review.Body)
@@ -814,6 +808,9 @@ func reviewContextWithinLimit(owner, repo string, d contextData, bot string, lim
 			return d, user, omittedCount, omittedBytes
 		}
 		switch group {
+		case 3:
+			omittedBytes += len(d.Timeline[index].Body)
+			d.Timeline = append(d.Timeline[:index], d.Timeline[index+1:]...)
 		case 0:
 			omittedBytes += len(d.Reviews[index].Body)
 			d.Reviews = append(d.Reviews[:index], d.Reviews[index+1:]...)
@@ -874,7 +871,7 @@ func isBotThreadReply(eventComment webhook.Comment, actor string, comments []git
 
 func threadContext(root, reply gitea.Comment, comments []gitea.Comment) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Root comment #%d by Giteye: %s\n", root.ID, root.Body)
+	fmt.Fprintf(&b, "Root comment ID: %d by Giteye: %s\n", root.ID, root.Body)
 	var thread []gitea.Comment
 	for _, comment := range comments {
 		if comment.ID == root.ID || comment.ReviewID != root.ReviewID || comment.Path != root.Path || comment.Position != root.Position {
@@ -890,7 +887,7 @@ func threadContext(root, reply gitea.Comment, comments []gitea.Comment) string {
 			marker = " (current reply)"
 			foundReply = true
 		}
-		fmt.Fprintf(&b, "Reply #%d by %s%s: %s\n", c.ID, userName(c.User), marker, c.Body)
+		fmt.Fprintf(&b, "Reply ID: %d by %s%s: %s\n", c.ID, userName(c.User), marker, c.Body)
 	}
 	if !foundReply {
 		fmt.Fprintf(&b, "Current reply by %s: %s\n", userName(reply.User), reply.Body)

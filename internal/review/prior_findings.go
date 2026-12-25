@@ -52,7 +52,7 @@ func (s *Service) reviewPriorFindings(
 		root := roots[current]
 		requestedID, ok := args["comment_id"].(float64)
 		if !ok || requestedID != float64(root.ID) {
-			return nil, fmt.Errorf("process the current finding #%d before requesting another", root.ID)
+			return nil, fmt.Errorf("process the current finding ID: %d before requesting another", root.ID)
 		}
 		action, ok := args["action"].(string)
 		if !ok {
@@ -115,7 +115,9 @@ func (s *Service) reviewPriorFindings(
 	var usage llm.Usage
 	for current < len(roots) {
 		start := current
-		user := priorFindingContext(owner, repo, d, roots[current], d.ReviewComments)
+		// TODO: Reduce history if it exceeds the model context. For now, keep
+		// the full history and report an error if the first request cannot fit.
+		user := priorFindingHistory(d, s.cfg.Gitea.BotUsername) + "\n" + priorFindingContext(owner, repo, d, roots[current], d.ReviewComments)
 		maxRounds := len(roots) - current + s.cfg.MaxToolRounds + 1
 		result, err := s.ai.ReviewWithToolRoundLimit(ctx, priorSystem, user, tools, wrappedCall, maxRounds)
 		usage = addUsage(usage, result.Usage)
@@ -148,11 +150,15 @@ func (s *Service) reviewPriorFindings(
 	return usage, nil
 }
 
+func priorFindingHistory(d contextData, bot string) string {
+	return reviewHistory(d, bot)
+}
+
 func priorFindingContext(owner, repo string, d contextData, root gitea.Comment, comments []gitea.Comment) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Repository: %s/%s\nPull request: #%d %s\nURL: %s\nBase: %s (%s)\nHead: %s (%s)\nDescription:\n%s\n",
 		owner, repo, d.PR.Number, d.PR.Title, d.PR.HTMLURL, d.PR.Base.Ref, d.PR.Base.SHA, d.PR.Head.Ref, d.PR.Head.SHA, d.PR.Body)
-	fmt.Fprintf(&b, "\nCurrent open Giteye finding #%d on %s:\n%s\n", root.ID, root.Path, root.Body)
+	fmt.Fprintf(&b, "\nCurrent open Giteye finding ID: %d on %s:\n%s\n", root.ID, root.Path, root.Body)
 
 	thread := make([]gitea.Comment, 0)
 	for _, comment := range comments {
@@ -172,8 +178,13 @@ func priorFindingContext(owner, repo string, d contextData, root gitea.Comment, 
 	if fileDiff == "" {
 		b.WriteString("\nCurrent diff for this file: no diff section for this path. Verify the current finding from available repository context; absence from the diff alone is not proof that it is fixed.\n")
 	} else {
-		b.WriteString("\nCurrent diff for this file:\n")
-		b.WriteString(fileDiff)
+		selected := diffForFinding(fileDiff, root.DiffHunk)
+		if selected != fileDiff {
+			b.WriteString("\nMatching current diff hunk (other changes in the file omitted):\n")
+		} else {
+			b.WriteString("\nCurrent diff for this file:\n")
+		}
+		b.WriteString(selected)
 	}
 	return b.String()
 }

@@ -47,3 +47,24 @@ func TestReviewContextWithinLimitKeepsResolvedThread(t *testing.T) {
 		t.Fatal("history reduction lost the resolved thread or retained the oversized discussion")
 	}
 }
+
+func TestPriorFindingHistoryIncludesAllDiscussionsWithoutDiff(t *testing.T) {
+	d := contextData{
+		Diff:          "secret diff marker",
+		Reviews:       []gitea.Review{{ID: 1, Body: "review history"}},
+		IssueComments: []gitea.Comment{{ID: 2, Body: "discussion"}},
+		ReviewComments: []gitea.Comment{
+			{ID: 3, ReviewID: 1, Path: "a.go", Position: 10, Body: "first thread", User: gitea.User{Login: "bot"}},
+			{ID: 4, ReviewID: 2, Path: "b.go", Position: 20, Body: "second thread", User: gitea.User{Login: "bot"}, Resolver: &gitea.User{Login: "alice"}},
+		},
+	}
+	got := priorFindingHistory(d, "bot")
+	for _, part := range []string{"review history", "discussion", "first thread", "second thread", "path: a.go, position: 10", "path: b.go, position: 20", "OPEN Giteye", "RESOLVED Giteye"} {
+		if !strings.Contains(got, part) {
+			t.Errorf("history missing %q", part)
+		}
+	}
+	if strings.Contains(got, d.Diff) {
+		t.Fatal("history contains the PR diff")
+	}
+}

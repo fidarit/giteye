@@ -281,10 +281,10 @@ func TestReviewContextMarksOnlyOpenBotFindingRoots(t *testing.T) {
 		},
 	}
 	got := reviewContext("owner", "repo", d, "giteye", true)
-	if !strings.Contains(got, "Comment #10 by giteye (Giteye) (OPEN Giteye inline finding; do not duplicate if the same issue remains): open finding") {
+	if !strings.Contains(got, "Comment ID: 10 by giteye (Giteye) (OPEN Giteye inline finding; do not duplicate if the same issue remains): open finding") {
 		t.Fatalf("open finding root was not marked in review context:\n%s", got)
 	}
-	if strings.Contains(got, "Comment #11 by giteye (Giteye) (OPEN Giteye inline finding") || strings.Contains(got, "Comment #20 by giteye (Giteye) (OPEN Giteye inline finding") {
+	if strings.Contains(got, "Comment ID: 11 by giteye (Giteye) (OPEN Giteye inline finding") || strings.Contains(got, "Comment ID: 20 by giteye (Giteye) (OPEN Giteye inline finding") {
 		t.Fatalf("bot reply or resolved finding was marked as an open root:\n%s", got)
 	}
 }
@@ -316,10 +316,10 @@ func TestReplyLookupRequiresBotCommentAtSameReviewPosition(t *testing.T) {
 	}
 	context := threadContext(root, reply, comments)
 	for _, expected := range []string{
-		"Root comment #10 by Giteye: bot finding",
-		"Reply #11 by alice: user reply",
-		"Reply #12 by giteye: first bot reply",
-		"Reply #13 by alice (current reply): later user reply",
+		"Root comment ID: 10 by Giteye: bot finding",
+		"Reply ID: 11 by alice: user reply",
+		"Reply ID: 12 by giteye: first bot reply",
+		"Reply ID: 13 by alice (current reply): later user reply",
 	} {
 		if !strings.Contains(context, expected) {
 			t.Errorf("thread context missing %q:\n%s", expected, context)

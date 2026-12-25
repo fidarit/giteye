@@ -51,3 +51,54 @@ func diffHeaderPath(header, prefix string) string {
 	}
 	return strings.TrimPrefix(header, prefix)
 }
+
+// Select a hunk only when the original snippet occurs unchanged in exactly one
+// current hunk; otherwise preserve the complete file diff.
+func diffForFinding(fileDiff, originalHunk string) string {
+	var snippet strings.Builder
+	hasContent := false
+	for _, line := range strings.SplitAfter(originalHunk, "\n") {
+		if line == "" || strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "\\") {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '+' && line[0] != '-' {
+			return fileDiff
+		}
+		if strings.TrimSpace(line[1:]) != "" {
+			hasContent = true
+		}
+		snippet.WriteString(line)
+	}
+	if !hasContent || snippet.Len() == 0 {
+		return fileDiff
+	}
+	if !strings.HasSuffix(snippet.String(), "\n") {
+		snippet.WriteByte('\n')
+	}
+
+	lines := strings.SplitAfter(fileDiff, "\n")
+	first := 0
+	for first < len(lines) && !strings.HasPrefix(lines[first], "@@ ") {
+		first++
+	}
+	prefix := strings.Join(lines[:first], "")
+	var matched string
+	for i := first; i < len(lines); {
+		start := i
+		i++
+		for i < len(lines) && !strings.HasPrefix(lines[i], "@@ ") {
+			i++
+		}
+		hunk := strings.Join(lines[start:i], "")
+		if strings.Contains(hunk, "\n"+snippet.String()) {
+			if matched != "" {
+				return fileDiff
+			}
+			matched = hunk
+		}
+	}
+	if matched == "" {
+		return fileDiff
+	}
+	return prefix + matched
+}

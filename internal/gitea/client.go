@@ -86,6 +86,7 @@ type Comment struct {
 	Body      string `json:"body"`
 	User      User   `json:"user"`
 	Path      string `json:"path"`
+	DiffHunk  string `json:"diff_hunk"`
 	Position  int    `json:"position"`
 	ReviewID  int64  `json:"pull_request_review_id"`
 	Resolver  *User  `json:"-"`
@@ -106,6 +107,14 @@ type Review struct {
 	State       string `json:"state"`
 	User        User   `json:"user"`
 	SubmittedAt string `json:"submitted_at"`
+}
+
+type TimelineEvent struct {
+	ID        int64
+	Type      string
+	Body      string
+	User      User
+	CreatedAt string
 }
 
 type ReviewEvent string
@@ -205,6 +214,47 @@ func (c *Client) IssueComments(ctx context.Context, owner, repo string, number i
 	}
 }
 
+func (c *Client) IssueTimeline(ctx context.Context, owner, repo string, number int64) ([]TimelineEvent, error) {
+	var out []TimelineEvent
+	for page := 1; ; page++ {
+		items, _, err := c.api.Issues.ListIssueTimeline(ctx, owner, repo, number, sdk.ListIssueCommentOptions{ListOptions: sdk.ListOptions{Page: page, PageSize: 50}})
+		if err != nil {
+			return nil, fmt.Errorf("list timeline for %s/%s#%d: %w", owner, repo, number, err)
+		}
+		for _, item := range items {
+			if item == nil || (item.Type != "pull_push" && item.Type != "change_target_branch") {
+				continue
+			}
+			event := TimelineEvent{ID: item.ID, Type: item.Type, Body: item.Body, CreatedAt: item.Created.Format(time.RFC3339Nano)}
+			if item.Poster != nil {
+				event.User = fromSDKUser(item.Poster)
+			}
+			out = append(out, event)
+		}
+		if len(items) < 50 {
+			return out, nil
+		}
+	}
+}
+
+func (c *Client) PullCommitMessages(ctx context.Context, owner, repo string, number int64) (map[string]string, error) {
+	out := make(map[string]string)
+	for page := 1; ; page++ {
+		items, _, err := c.api.PullRequests.ListPullRequestCommits(ctx, owner, repo, number, sdk.ListPullRequestCommitsOptions{ListOptions: sdk.ListOptions{Page: page, PageSize: 50}})
+		if err != nil {
+			return nil, fmt.Errorf("list commits for %s/%s#%d: %w", owner, repo, number, err)
+		}
+		for _, item := range items {
+			if item != nil && item.CommitMeta != nil && item.RepoCommit != nil {
+				out[item.SHA] = item.RepoCommit.Message
+			}
+		}
+		if len(items) < 50 {
+			return out, nil
+		}
+	}
+}
+
 func (c *Client) ReviewComments(ctx context.Context, owner, repo string, number int64, reviews []Review) ([]Comment, error) {
 	var out []Comment
 	for _, review := range reviews {
@@ -219,7 +269,7 @@ func (c *Client) ReviewComments(ctx context.Context, owner, repo string, number 
 			comment := Comment{
 				ID: item.ID, Body: item.Body, ReviewID: item.ReviewID,
 				// Gitea's `position` is the offset in the review diff, not a file line number.
-				Path: item.Path, Position: int(item.LineNum),
+				Path: item.Path, Position: int(item.LineNum), DiffHunk: item.DiffHunk,
 				CreatedAt: item.Created.Format(time.RFC3339Nano),
 			}
 			if item.Reviewer != nil {

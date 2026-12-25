@@ -43,3 +43,41 @@ func TestDiffForPathReturnsEmptyWhenFileIsAbsent(t *testing.T) {
 		t.Fatalf("diffForPath() = %q, want empty", got)
 	}
 }
+
+func TestDiffForFindingSelectsUniqueMatchingHunk(t *testing.T) {
+	prefix := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+	first := "@@ -1,2 +1,2 @@\n context\n-old\n+new\n"
+	second := "@@ -20 +20 @@\n-other\n+changed\n"
+	fileDiff := prefix + first + second
+	original := "@@ -10,2 +10,2 @@\n context\n-old\n+new"
+	if got := diffForFinding(fileDiff, original); got != prefix+first {
+		t.Fatalf("expected the matching hunk after line number changes, got %q", got)
+	}
+}
+
+func TestDiffForFindingFallsBackWhenSnippetIsMissingOrAmbiguous(t *testing.T) {
+	prefix := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n"
+	hunk := "@@ -1 +1 @@\n-old\n+new\n"
+	for _, tc := range []struct{ name, diff, original string }{
+		{"missing", prefix + hunk, "@@ -1 +1 @@\n-old\n+changed\n"},
+		{"ambiguous", prefix + hunk + "@@ -20 +20 @@\n-old\n+new\n", hunk},
+		{"empty", prefix + hunk, ""},
+		{"partial line", prefix + "@@ -1 +1 @@\n-old\n+newSuffix\n", "@@ -1 +1 @@\n-old\n+new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := diffForFinding(tc.diff, tc.original); got != tc.diff {
+				t.Fatalf("expected complete file diff, got %q", got)
+			}
+		})
+	}
+}
+
+func TestDiffForFindingHandlesGiteaSnippetWithoutFinalNewline(t *testing.T) {
+	prefix := "diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n"
+	lines := "+            TransitionPlatformBackSupport = result.NeedsBackLegSupport;\n+\n+            if (result.ExtraLength != 0)\n+                PlatformLength += result.ExtraLength;"
+	first := "@@ -0,0 +522,4 @@\n" + lines + "\n"
+	other := "@@ -30 +34 @@\n-old\n+new\n"
+	if got := diffForFinding(prefix+first+other, "@@ -0,0 +525,4 @@\n"+lines); got != prefix+first {
+		t.Fatalf("expected the matching hunk, got %q", got)
+	}
+}
