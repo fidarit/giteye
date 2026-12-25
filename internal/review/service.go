@@ -232,10 +232,29 @@ func filterIssueComments(comments []gitea.Comment, ignored []string) []gitea.Com
 }
 
 func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Trigger, e webhook.Event) (llm.Usage, error) {
-	includeHistory := kind != webhook.TriggerThreadReply
+	includeHistory := true
 	d, err := s.load(ctx, o, r, n, includeHistory)
 	if err != nil {
 		return llm.Usage{}, err
+	}
+	var targetID int64
+	var threadRoot, threadReply gitea.Comment
+	if kind == webhook.TriggerThreadReply {
+		var ok bool
+		threadRoot, threadReply, ok = resolveThreadReply(e.Comment, webhook.Username(e.Sender), d.ReviewComments, s.cfg.Gitea.BotUsername)
+		if !ok {
+			return llm.Usage{}, errNotBotThread
+		}
+		targetID = threadRoot.ID
+		fullDiffBytes := len(d.Diff)
+		fileDiff := diffForPath(d.Diff, threadRoot.Path)
+		if fileDiff != "" {
+			d.Diff = fileDiff
+			s.log.Info("limited thread reply diff to inline comment file", "pr", fmt.Sprintf("%s/%s#%d", o, r, n),
+				"path", threadRoot.Path, "full_diff_bytes", fullDiffBytes, "file_diff_bytes", len(fileDiff))
+		} else {
+			s.log.Warn("inline comment file not found in current PR diff; keeping full diff", "pr", fmt.Sprintf("%s/%s#%d", o, r, n), "path", threadRoot.Path)
+		}
 	}
 	settings := s.cfg.ForRepo(o, r)
 	system := prompt.Build(settings.SystemPromptOverride, settings.SystemPromptAddition, settings.Language)
@@ -250,16 +269,12 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 			s.log.Warn("omitted review history entries to reduce context size", "pr", fmt.Sprintf("%s/%s#%d", o, r, n), "count", omittedHistory, "bytes", omittedHistoryBytes)
 		}
 	}
-	var targetID int64
+	threadContextTooLarge := false
 	if kind == webhook.TriggerThreadReply {
-		root, reply, ok := resolveThreadReply(e.Comment, webhook.Username(e.Sender), d.ReviewComments, s.cfg.Gitea.BotUsername)
-		if !ok {
-			return llm.Usage{}, errNotBotThread
-		}
-		targetID = root.ID
-		user += "\n\nActive bot thread:\n" + threadContext(root, reply, d.ReviewComments)
+		user += "\n\nActive bot thread:\n" + threadContext(threadRoot, threadReply, d.ReviewComments)
+		threadContextTooLarge = len(user) > s.cfg.Limits.ReviewContextBytes
 	}
-	if len(user) > s.cfg.Limits.ReviewContextBytes && (kind == webhook.TriggerThreadReply || !contextTooLarge) {
+	if len(user) > s.cfg.Limits.ReviewContextBytes && !threadContextTooLarge && (kind == webhook.TriggerThreadReply || !contextTooLarge) {
 		return llm.Usage{}, fmt.Errorf("review context is %d bytes and exceeds the %d-byte safety limit", len(user), s.cfg.Limits.ReviewContextBytes)
 	}
 	if kind != webhook.TriggerThreadReply && !contextTooLarge && len(unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)) > 0 {
@@ -279,7 +294,10 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	}
 	tools, call := s.reviewTools(session, tools, toolNames)
 	var result llm.Result
-	if contextTooLarge {
+	if threadContextTooLarge {
+		result, err = reviewThreadReplyInSegments(ctx, system, o, r, d, threadRoot, threadReply, d.ReviewComments,
+			s.cfg.Limits.ReviewContextBytes, tools, call, s.ai.Review)
+	} else if contextTooLarge {
 		result, err = s.reviewLargeDiff(ctx, system, o, r, d, tools, call)
 	} else {
 		result, err = reviewWithValidation(ctx, system, user, d.Diff, kind == webhook.TriggerThreadReply, tools, call, s.ai.Review)
