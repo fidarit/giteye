@@ -7,6 +7,7 @@ import (
 
 	"giteye/internal/gitea"
 	"giteye/internal/llm"
+	"giteye/internal/prompt"
 )
 
 func reviewThreadReplyInSegments(
@@ -41,7 +42,7 @@ func reviewThreadReplyInSegments(
 		return llm.Result{}, fmt.Errorf("inline comment file %q has no diff to review", root.Path)
 	}
 
-	segmentSystem := system + "\n\nUse the pull request history as context for the active inline thread. Review only the supplied diff segment, carry forward relevant findings concisely, and do not claim to have reviewed unseen segments."
+	segmentSystem := system + "\n\n" + prompt.FullReview + "\n\n" + prompt.ThreadSegment
 	var analysis string
 	var combined llm.Result
 	seen := make(map[string]struct{})
@@ -85,7 +86,7 @@ func reviewThreadReplyInSegments(
 	if len(finalUser) > limit {
 		return combined, fmt.Errorf("consolidated thread context exceeds the %d-byte safety limit", limit)
 	}
-	finalSystem := system + "\n\nAnswer the active inline thread using the consolidated findings from all segments. Do not make claims beyond the supplied evidence."
+	finalSystem := system + "\n\n" + prompt.ThreadReply + "\n\n" + prompt.ThreadSegmentFinal
 	final, err := reviewWithValidation(ctx, finalSystem, finalUser, d.Diff, true, tools, call, review)
 	combined.Usage = addUsage(combined.Usage, final.Usage)
 	if err != nil {

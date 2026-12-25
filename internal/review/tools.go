@@ -10,13 +10,14 @@ import (
 
 	"giteye/internal/llm"
 	mcpbridge "giteye/internal/mcp"
+	"giteye/internal/prompt"
 )
 
 func (s *Service) reviewTools(session *mcpbridge.Session, tools []llm.Tool, toolNames map[string]string) ([]llm.Tool, func(context.Context, string, map[string]any) (any, error)) {
 	noteName := openAIToolName("giteye_save_note", toolNames)
 	tools = append(tools, llm.Tool{Type: "function", Function: llm.Function{
 		Name:        noteName,
-		Description: "Save a brief private working note in this review conversation. Distinguish verified facts from hypotheses; include what still needs checking. Notes are not published and do not persist across separate review conversations.",
+		Description: prompt.WorkingNoteTool,
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"note":{"type":"string","maxLength":2000}},"required":["note"]}`),
 	}})
 

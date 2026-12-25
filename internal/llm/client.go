@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"giteye/internal/prompt"
+
 	openai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -56,6 +58,14 @@ type ToolResponse struct {
 	IsError bool
 }
 
+// ServiceToolResponse contains context produced by Giteye itself, not an MCP server.
+type ServiceToolResponse struct{ Value any }
+
+func IsContextLimit(err error) bool {
+	var apiErr *openai.Error
+	return errors.As(err, &apiErr) && (apiErr.Code == "context_length_exceeded" || apiErr.Code == "context_window_exceeded")
+}
+
 type Tool struct {
 	Type     string   `json:"type"`
 	Function Function `json:"function"`
@@ -97,8 +107,17 @@ func New(c Config) *Client {
 // Review requests a structured review from the model. Callers can improve
 // provider-side prompt caching by keeping stable context before changing input.
 func (c *Client) Review(ctx context.Context, system, user string, tools []Tool, call func(context.Context, string, map[string]any) (any, error), additionalInstructions ...string) (Result, error) {
+	return c.ReviewWithToolRoundLimit(ctx, system, user, tools, call, c.cfg.MaxToolRounds, additionalInstructions...)
+}
+
+// ReviewWithToolRoundLimit runs one review conversation with a caller-provided
+// tool round limit. The limit includes every tool call round in the conversation.
+func (c *Client) ReviewWithToolRoundLimit(ctx context.Context, system, user string, tools []Tool, call func(context.Context, string, map[string]any) (any, error), maxToolRounds int, additionalInstructions ...string) (Result, error) {
 	if len(tools) > 0 {
-		additionalInstructions = append([]string{fmt.Sprintf("Tool-use limit: You may call tools for at most %d rounds. A round may include multiple tool calls. Plan your investigation within this limit; after the final tool results, return the required final JSON without requesting more tools.", c.cfg.MaxToolRounds)}, additionalInstructions...)
+		if maxToolRounds < 1 {
+			maxToolRounds = c.cfg.MaxToolRounds
+		}
+		additionalInstructions = append([]string{fmt.Sprintf(prompt.ToolRoundLimit, maxToolRounds)}, additionalInstructions...)
 	}
 	messages := []openai.ChatCompletionMessageParamUnion{openai.SystemMessage(system), openai.UserMessage(user)}
 	for _, instruction := range additionalInstructions {
@@ -106,15 +125,15 @@ func (c *Client) Review(ctx context.Context, system, user string, tools []Tool, 
 			messages = append(messages, openai.SystemMessage(instruction))
 		}
 	}
-	return c.review(ctx, messages, tools, call)
+	return c.review(ctx, messages, tools, call, maxToolRounds)
 }
 
-func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, tools []Tool, call func(context.Context, string, map[string]any) (any, error)) (Result, error) {
+func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, tools []Tool, call func(context.Context, string, map[string]any) (any, error), maxToolRounds int) (Result, error) {
 	jsonFormat := openai.ResponseFormatJSONObjectParam{Type: "json_object"}
 	usage := Usage{}
 	for round := 0; ; round++ {
 		withTools := len(tools) > 0
-		canCallTools := withTools && round < c.cfg.MaxToolRounds
+		canCallTools := withTools && round < maxToolRounds
 		if withTools && !canCallTools {
 			usage.ToolRoundLimitReached = true
 		}
@@ -161,7 +180,7 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 		}
 		message := completion.Choices[0].Message
 		if len(message.ToolCalls) > 0 && !canCallTools {
-			return Result{Usage: usage}, errors.New("AI exceeded the configured MCP tool rounds")
+			return Result{Usage: usage}, errors.New("AI exceeded the configured tool rounds")
 		}
 		if len(message.ToolCalls) == 0 {
 			var result Result
@@ -193,11 +212,16 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 				}
 				value = response.Value
 			}
-			content, size, err := toolContent(value, c.cfg.MaxToolResultBytes)
+			limit := c.cfg.MaxToolResultBytes
+			if response, ok := value.(ServiceToolResponse); ok {
+				value = response.Value
+				limit = int(^uint(0) >> 1)
+			}
+			content, size, err := toolContent(value, limit)
 			if err != nil {
 				return Result{Usage: usage}, err
 			}
-			if size > c.cfg.MaxToolResultBytes {
+			if size > limit {
 				usage.ToolResultsOmitted++
 				c.log.Warn("MCP tool result omitted: size limit exceeded", "tool", toolCall.Function.Name, "result_bytes", size, "limit_bytes", c.cfg.MaxToolResultBytes, "round", round+1)
 			}

@@ -190,6 +190,7 @@ type contextData struct {
 	Diff                          string
 	Reviews                       []gitea.Review
 	IssueComments, ReviewComments []gitea.Comment
+	ResolvedSummaries             map[string]string
 }
 
 func (s *Service) load(ctx context.Context, o, r string, n int64, includeDiscussion bool) (contextData, error) {
@@ -258,7 +259,46 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	}
 	settings := s.cfg.ForRepo(o, r)
 	system := prompt.Build(settings.SystemPromptOverride, settings.SystemPromptAddition, settings.Language)
+	session, tools, toolNames, err := s.discoverMCPTools(ctx)
+	if err != nil {
+		s.log.Warn("MCP unavailable; continuing without MCP tools", "cause", s.safeError(err))
+		session, tools, toolNames = nil, nil, nil
+	}
+	if session != nil {
+		defer func() {
+			if err := session.Close(); err != nil {
+				s.log.Warn("close MCP session failed", "cause", s.safeError(err))
+			}
+		}()
+	}
+	tools, call := s.reviewTools(session, tools, toolNames)
+	var priorUsage llm.Usage
+	if kind != webhook.TriggerThreadReply {
+		roots := unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)
+		if len(roots) > 0 {
+			priorUsage, err = s.reviewPriorFindings(ctx, o, r, d, roots, system, tools, call)
+			if err != nil {
+				return priorUsage, err
+			}
+			d, err = s.load(ctx, o, r, n, includeHistory)
+			if err != nil {
+				return priorUsage, err
+			}
+		}
+	}
+	if kind != webhook.TriggerThreadReply {
+		system += "\n\n" + prompt.FullReview
+	}
 	user := reviewContext(o, r, d, s.cfg.Gitea.BotUsername, includeHistory)
+	if kind != webhook.TriggerThreadReply && len(user) > s.cfg.Limits.ReviewContextBytes {
+		var summaryUsage llm.Usage
+		d, summaryUsage = summarizeResolvedThreads(ctx, d, s.cfg.Gitea.BotUsername, s.cfg.Limits.ReviewContextBytes, s.ai.Review)
+		priorUsage = addUsage(priorUsage, summaryUsage)
+		if err := ctx.Err(); err != nil {
+			return priorUsage, err
+		}
+		user = reviewContext(o, r, d, s.cfg.Gitea.BotUsername, includeHistory)
+	}
 	omittedHistory := 0
 	omittedHistoryBytes := 0
 	contextTooLarge := false
@@ -275,24 +315,8 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 		threadContextTooLarge = len(user) > s.cfg.Limits.ReviewContextBytes
 	}
 	if len(user) > s.cfg.Limits.ReviewContextBytes && !threadContextTooLarge && (kind == webhook.TriggerThreadReply || !contextTooLarge) {
-		return llm.Usage{}, fmt.Errorf("review context is %d bytes and exceeds the %d-byte safety limit", len(user), s.cfg.Limits.ReviewContextBytes)
+		return priorUsage, fmt.Errorf("review context is %d bytes and exceeds the %d-byte safety limit", len(user), s.cfg.Limits.ReviewContextBytes)
 	}
-	if kind != webhook.TriggerThreadReply && !contextTooLarge && len(unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)) > 0 {
-		system += "\n\n" + prompt.ResolvePreviousFindings
-	}
-	session, tools, toolNames, err := s.discoverMCPTools(ctx)
-	if err != nil {
-		s.log.Warn("MCP unavailable; continuing without MCP tools", "cause", s.safeError(err))
-		session, tools, toolNames = nil, nil, nil
-	}
-	if session != nil {
-		defer func() {
-			if err := session.Close(); err != nil {
-				s.log.Warn("close MCP session failed", "cause", s.safeError(err))
-			}
-		}()
-	}
-	tools, call := s.reviewTools(session, tools, toolNames)
 	var result llm.Result
 	if threadContextTooLarge {
 		result, err = reviewThreadReplyInSegments(ctx, system, o, r, d, threadRoot, threadReply, d.ReviewComments,
@@ -300,8 +324,12 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	} else if contextTooLarge {
 		result, err = s.reviewLargeDiff(ctx, system, o, r, d, tools, call)
 	} else {
+		if kind == webhook.TriggerThreadReply {
+			system += "\n\n" + prompt.ThreadReply
+		}
 		result, err = reviewWithValidation(ctx, system, user, d.Diff, kind == webhook.TriggerThreadReply, tools, call, s.ai.Review)
 	}
+	result.Usage = addUsage(priorUsage, result.Usage)
 	if err != nil {
 		return result.Usage, err
 	}
@@ -345,11 +373,6 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	if err := s.gitea.CreateReview(ctx, o, r, n, d.PR.Head.SHA, event, result.Summary, comments); err != nil {
 		return result.Usage, err
 	}
-	for _, commentID := range resolvableBotCommentIDs(d.ReviewComments, s.cfg.Gitea.BotUsername, result.ResolveComments) {
-		if err := s.gitea.ResolveReviewComment(ctx, o, r, commentID); err != nil {
-			return result.Usage, err
-		}
-	}
 	return result.Usage, nil
 }
 
@@ -366,10 +389,7 @@ func (s *Service) reviewLargeDiff(ctx context.Context, system, owner, repo strin
 		return llm.Result{}, err
 	}
 	s.log.Info("reviewing oversized diff in segments", "pr", fmt.Sprintf("%s/%s#%d", owner, repo, d.PR.Number), "segments", len(chunks), "context_limit_bytes", s.cfg.Limits.ReviewContextBytes)
-	chunkSystem := system + "\n\nReview this diff segment only. Review every change shown in this segment, but do not make claims about omitted segments or give a pull-request-wide approval."
-	if len(unresolvedBotCommentRoots(d.ReviewComments, s.cfg.Gitea.BotUsername)) > 0 {
-		chunkSystem += " Return an empty resolve_comments array because this review does not include the complete diff."
-	}
+	chunkSystem := system + "\n\n" + prompt.ReviewSegment
 	var combined llm.Result
 	combined.Event = "APPROVE"
 	seen := make(map[string]struct{})
@@ -572,9 +592,9 @@ func reviewWithValidation(ctx context.Context, system, user, diff string, thread
 			return result, nil
 		} else if attempt == 0 {
 			if threadReply {
-				retryInstruction = "Your previous response could not be published because it contained no thread reply. Retry once and provide a non-empty thread_reply (or summary) answering the active thread."
+				retryInstruction = prompt.RetryThreadReply
 			} else {
-				retryInstruction = "Your previous response could not be published: it contained neither a summary nor inline comments anchored to valid lines in the supplied diff. Retry once. Use exact repository-relative paths and absolute new-side line numbers present in the diff; if there are no actionable findings, return APPROVE."
+				retryInstruction = prompt.RetryReview
 			}
 		}
 	}
@@ -701,21 +721,70 @@ func reviewContext(owner, repo string, d contextData, bot string, includeHistory
 	for _, comment := range unresolvedBotCommentRoots(d.ReviewComments, bot) {
 		openBotFindings[comment.ID] = struct{}{}
 	}
+	resolvedThreads := resolvedBotThreads(d.ReviewComments, bot)
+	writtenSummaries := make(map[string]bool)
 	for _, c := range comments {
+		key := threadKey(c)
+		if c.ReviewID > 0 && resolvedThreads[key] && d.ResolvedSummaries[key] != "" {
+			if !writtenSummaries[key] {
+				b.WriteString(d.ResolvedSummaries[key])
+				writtenSummaries[key] = true
+			}
+			continue
+		}
 		marker := ""
 		if _, ok := openBotFindings[c.ID]; ok {
-			marker = " (OPEN Giteye inline finding; re-check before resolving)"
+			marker = " (OPEN Giteye inline finding; do not duplicate if the same issue remains)"
+		} else if resolvedThreads[threadKey(c)] {
+			marker = " (RESOLVED Giteye inline thread)"
 		}
-		fmt.Fprintf(&b, "Comment #%d by %s%s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), marker, c.Body)
+		b.WriteString(formatReviewComment(c, bot, marker))
 	}
 	fmt.Fprintf(&b, "\nDiff:\n%s\n", d.Diff)
 	return b.String()
+}
+
+func formatReviewComment(c gitea.Comment, bot, marker string) string {
+	return fmt.Sprintf("Comment #%d by %s%s%s: %s\n", c.ID, userName(c.User), botSuffix(c.User, bot), marker, c.Body)
+}
+
+func resolvedBotThreads(comments []gitea.Comment, bot string) map[string]bool {
+	botThreads := make(map[string]bool)
+	resolved := make(map[string]bool)
+	for _, comment := range comments {
+		if comment.ReviewID <= 0 || comment.Path == "" || comment.Position <= 0 {
+			continue
+		}
+		key := threadKey(comment)
+		if strings.EqualFold(userName(comment.User), bot) {
+			botThreads[key] = true
+		}
+		if comment.Resolver != nil {
+			resolved[key] = true
+		}
+	}
+	for key := range resolved {
+		if !botThreads[key] {
+			delete(resolved, key)
+		}
+	}
+	return resolved
 }
 
 func reviewContextWithinLimit(owner, repo string, d contextData, bot string, limit int) (contextData, string, int, int) {
 	d.Reviews = append([]gitea.Review(nil), d.Reviews...)
 	d.IssueComments = append([]gitea.Comment(nil), d.IssueComments...)
 	d.ReviewComments = append([]gitea.Comment(nil), d.ReviewComments...)
+	protected := make(map[int64]bool)
+	for _, root := range unresolvedBotCommentRoots(d.ReviewComments, bot) {
+		protected[root.ID] = true
+	}
+	resolvedThreads := resolvedBotThreads(d.ReviewComments, bot)
+	for _, comment := range d.ReviewComments {
+		if resolvedThreads[threadKey(comment)] {
+			protected[comment.ID] = true
+		}
+	}
 	omittedCount, omittedBytes := 0, 0
 	for {
 		user := reviewContext(owner, repo, d, bot, true)
@@ -737,12 +806,12 @@ func reviewContextWithinLimit(owner, repo string, d contextData, bot string, lim
 			}
 		}
 		for i, comment := range d.ReviewComments {
-			if len(comment.Body) > largest {
+			if !protected[comment.ID] && len(comment.Body) > largest {
 				group, index, largest = 2, i, len(comment.Body)
 			}
 		}
 		if group < 0 {
-			return d, reviewContext(owner, repo, d, bot, false), omittedCount, omittedBytes
+			return d, user, omittedCount, omittedBytes
 		}
 		switch group {
 		case 0:

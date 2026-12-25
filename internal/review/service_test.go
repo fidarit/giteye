@@ -11,7 +11,6 @@ import (
 	"giteye/internal/diffvalidate"
 	"giteye/internal/gitea"
 	"giteye/internal/llm"
-	"giteye/internal/prompt"
 	"giteye/internal/webhook"
 )
 
@@ -50,15 +49,6 @@ func TestValidateReviewOutput(t *testing.T) {
 				t.Fatalf("validateReviewOutput() error = %v, wantErr %v", err, test.wantErr)
 			}
 		})
-	}
-}
-
-func TestResolveCommentsInstructionIsOptIn(t *testing.T) {
-	if strings.Contains(prompt.Default, "resolve_comments") {
-		t.Fatal("default prompt mentions resolve_comments without any open inline findings")
-	}
-	if !strings.Contains(prompt.ResolvePreviousFindings, "resolve_comments") {
-		t.Fatal("conditional resolution instruction does not define resolve_comments")
 	}
 }
 
@@ -291,7 +281,7 @@ func TestReviewContextMarksOnlyOpenBotFindingRoots(t *testing.T) {
 		},
 	}
 	got := reviewContext("owner", "repo", d, "giteye", true)
-	if !strings.Contains(got, "Comment #10 by giteye (Giteye) (OPEN Giteye inline finding; re-check before resolving): open finding") {
+	if !strings.Contains(got, "Comment #10 by giteye (Giteye) (OPEN Giteye inline finding; do not duplicate if the same issue remains): open finding") {
 		t.Fatalf("open finding root was not marked in review context:\n%s", got)
 	}
 	if strings.Contains(got, "Comment #11 by giteye (Giteye) (OPEN Giteye inline finding") || strings.Contains(got, "Comment #20 by giteye (Giteye) (OPEN Giteye inline finding") {

@@ -1,0 +1,49 @@
+package review
+
+import (
+	"strings"
+	"testing"
+
+	"giteye/internal/gitea"
+)
+
+func TestPriorFindingContextContainsCompleteDiffAndReplies(t *testing.T) {
+	root := gitea.Comment{ID: 1, ReviewID: 2, Path: "file.go", Position: 3, Body: "finding"}
+	diff := "diff --git a/file.go b/file.go\n--- a/file.go\n+++ b/file.go\n@@ -1 +1 @@\n-old\n+" + strings.Repeat("x", 100000) + "\n"
+	reply := gitea.Comment{ID: 4, ReviewID: 2, Path: root.Path, Position: 3, Body: "author reply"}
+	got := priorFindingContext("owner", "repo", contextData{Diff: diff}, root, []gitea.Comment{root, reply})
+	if !strings.Contains(got, diff) || !strings.Contains(got, reply.Body) {
+		t.Fatal("finding context lost the file diff or thread reply")
+	}
+}
+
+func TestHasBotReplyMatchesThreadAuthorAndBody(t *testing.T) {
+	root := gitea.Comment{ID: 1, ReviewID: 2, Path: "file.go", Position: 3}
+	reply := gitea.Comment{ID: 4, ReviewID: 2, Path: root.Path, Position: 3, Body: "answer", User: gitea.User{Login: "bot"}}
+	if !hasBotReply([]gitea.Comment{root, reply}, root, "bot", "answer") {
+		t.Fatal("existing reply was not found")
+	}
+	reply.Position++
+	if hasBotReply([]gitea.Comment{reply}, root, "bot", "answer") {
+		t.Fatal("reply in another thread matched")
+	}
+}
+
+func TestReviewContextWithinLimitKeepsOpenFinding(t *testing.T) {
+	root := gitea.Comment{ID: 1, ReviewID: 2, Path: "file.go", Position: 3, Body: "open finding", User: gitea.User{Login: "bot"}}
+	d := contextData{ReviewComments: []gitea.Comment{root}, IssueComments: []gitea.Comment{{Body: strings.Repeat("irrelevant", 1000)}}}
+	_, text, _, _ := reviewContextWithinLimit("owner", "repo", d, "bot", 1000)
+	if !strings.Contains(text, root.Body) || strings.Contains(text, "irrelevant") {
+		t.Fatal("history reduction lost the open finding or retained the oversized discussion")
+	}
+}
+
+func TestReviewContextWithinLimitKeepsResolvedThread(t *testing.T) {
+	root := gitea.Comment{ID: 1, ReviewID: 2, Path: "file.go", Position: 3, Body: "finding", User: gitea.User{Login: "bot"}, Resolver: &gitea.User{Login: "alice"}}
+	reply := gitea.Comment{ID: 4, ReviewID: 2, Path: root.Path, Position: root.Position, Body: "decision explanation", User: gitea.User{Login: "alice"}}
+	d := contextData{ReviewComments: []gitea.Comment{root, reply}, IssueComments: []gitea.Comment{{Body: strings.Repeat("irrelevant", 1000)}}}
+	_, text, _, _ := reviewContextWithinLimit("owner", "repo", d, "bot", 1000)
+	if !strings.Contains(text, root.Body) || !strings.Contains(text, reply.Body) || !strings.Contains(text, "RESOLVED Giteye inline thread") || strings.Contains(text, "irrelevant") {
+		t.Fatal("history reduction lost the resolved thread or retained the oversized discussion")
+	}
+}
