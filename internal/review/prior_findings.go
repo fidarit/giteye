@@ -26,45 +26,23 @@ func (s *Service) reviewPriorFindings(
 		return llm.Usage{}, nil
 	}
 
-	usedNames := make(map[string]string, len(tools))
-	for _, tool := range tools {
-		usedNames[tool.Function.Name] = "existing tool"
-	}
-	toolName := openAIToolName("giteye_process_prior_inline_finding", usedNames)
-	tool := llm.Tool{Type: "function", Function: llm.Function{
-		Name:        toolName,
-		Description: prompt.PriorFindingTool,
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"comment_id":{"type":"integer"},"action":{"type":"string","enum":["resolve","reply","leave"]},"reply":{"type":"string"}},"required":["comment_id","action"],"additionalProperties":false}`),
-	}}
-	tools = append(append([]llm.Tool(nil), tools...), tool)
-
 	current := 0
 	replied := make(map[int64]bool)
 	processed := make(map[int64]bool)
-	wrappedCall := func(ctx context.Context, name string, args map[string]any) (any, error) {
-		if name != toolName {
-			return call(ctx, name, args)
-		}
+	process := func(args map[string]any) (string, error) {
 		if current >= len(roots) {
-			return map[string]string{"status": "all open findings were processed"}, nil
+			return "", nil
 		}
 
 		root := roots[current]
-		requestedID, ok := args["comment_id"].(float64)
-		if !ok || requestedID != float64(root.ID) {
-			return nil, fmt.Errorf("process the current finding ID: %d before requesting another", root.ID)
-		}
-		action, ok := args["action"].(string)
-		if !ok {
-			return nil, errors.New("action must be resolve, reply, or leave")
-		}
+		action := args["action"].(string)
 		if action == "resolve" || action == "reply" {
 			currentPR, err := s.gitea.Pull(ctx, owner, repo, d.PR.Number)
 			if err != nil {
-				return nil, err
+				return "", err
 			}
 			if currentPR.Head.SHA != d.PR.Head.SHA || currentPR.Base.SHA != d.PR.Base.SHA {
-				return nil, errors.New("pull request changed while reviewing prior inline findings")
+				return "", errors.New("pull request changed while reviewing prior inline findings")
 			}
 		}
 
@@ -73,29 +51,26 @@ func (s *Service) reviewPriorFindings(
 		case "resolve":
 			if body, ok := args["reply"].(string); ok && strings.TrimSpace(body) != "" && !replied[root.ID] && !hasBotReply(d.ReviewComments, root, s.cfg.Gitea.BotUsername, body) {
 				if err := s.gitea.Reply(ctx, owner, repo, d.PR.Number, root.ID, body); err != nil {
-					return nil, err
+					return "", err
 				}
 				replied[root.ID] = true
 			}
 			if err := s.gitea.ResolveReviewComment(ctx, owner, repo, root.ID); err != nil {
-				return nil, err
+				return "", err
 			}
 			actionResult = "resolved"
 		case "reply":
-			body, ok := args["reply"].(string)
-			if !ok || strings.TrimSpace(body) == "" {
-				return nil, errors.New("reply must be non-empty")
-			}
+			body, _ := args["reply"].(string)
 			if !hasBotReply(d.ReviewComments, root, s.cfg.Gitea.BotUsername, body) {
 				if err := s.gitea.Reply(ctx, owner, repo, d.PR.Number, root.ID, body); err != nil {
-					return nil, err
+					return "", err
 				}
 			}
 			actionResult = "replied"
 		case "leave":
 			actionResult = "left open"
 		default:
-			return nil, errors.New("action must be resolve, reply, or leave")
+			return "", errors.New("action must be resolve, reply, or leave")
 		}
 		s.log.Info("processed prior Giteye inline finding", "pr", fmt.Sprintf("%s/%s#%d", owner, repo, d.PR.Number), "comment_id", root.ID, "action", action)
 
@@ -103,23 +78,43 @@ func (s *Service) reviewPriorFindings(
 		current++
 		if current == len(roots) {
 			s.log.Info("processed prior Giteye inline findings", "pr", fmt.Sprintf("%s/%s#%d", owner, repo, d.PR.Number), "count", current)
-			return map[string]string{"result": actionResult, "status": "all open findings were processed"}, nil
+			return actionResult, nil
 		}
-		return llm.ServiceToolResponse{Value: map[string]string{
-			"result":       actionResult,
-			"next_finding": priorFindingContext(owner, repo, d, roots[current], d.ReviewComments),
-		}}, nil
+		return actionResult, nil
 	}
 
-	priorSystem := system + "\n\n" + fmt.Sprintf(prompt.PriorFindings, toolName)
+	priorSystem := system + "\n\n" + prompt.PriorFindings
 	var usage llm.Usage
 	for current < len(roots) {
 		start := current
 		// TODO: Reduce history if it exceeds the model context. For now, keep
 		// the full history and report an error if the first request cannot fit.
 		user := priorFindingHistory(d, s.cfg.Gitea.BotUsername) + "\n" + priorFindingContext(owner, repo, d, roots[current], d.ReviewComments)
-		maxRounds := len(roots) - current + s.cfg.MaxToolRounds + 1
-		result, err := s.ai.ReviewWithToolRoundLimit(ctx, priorSystem, user, tools, wrappedCall, maxRounds)
+		maxRounds := max(s.cfg.MaxToolRounds-usage.ToolRounds, 0)
+		retries := 0
+		result, err := s.ai.ReviewConversation(ctx, priorSystem, user, tools, call, maxRounds, func(content string) (string, bool, error) {
+			var decision map[string]any
+			err := json.Unmarshal([]byte(content), &decision)
+			if err == nil {
+				err = validatePriorFindingDecision(decision, roots[current].ID)
+			}
+			if err != nil {
+				if retries >= 1 {
+					return "", false, fmt.Errorf("invalid prior finding decision after retry: %w", err)
+				}
+				retries++
+				return "Invalid decision: " + err.Error() + ". Correct your JSON response for the current finding.", false, nil
+			}
+			retries = 0
+			value, err := process(decision)
+			if err != nil {
+				return "", false, err
+			}
+			if current == len(roots) {
+				return "", true, nil
+			}
+			return "Previous finding: " + value + "\n\n" + priorFindingContext(owner, repo, d, roots[current], d.ReviewComments), false, nil
+		})
 		usage = addUsage(usage, result.Usage)
 		if err == nil {
 			if current != len(roots) {
@@ -148,6 +143,24 @@ func (s *Service) reviewPriorFindings(
 		current = 0
 	}
 	return usage, nil
+}
+
+func validatePriorFindingDecision(decision map[string]any, id int64) error {
+	requestedID, ok := decision["comment_id"].(float64)
+	if !ok || requestedID != float64(id) {
+		return fmt.Errorf("process the current finding ID: %d", id)
+	}
+	action, ok := decision["action"].(string)
+	if !ok || (action != "resolve" && action != "reply" && action != "leave") {
+		return errors.New("action must be resolve, reply, or leave")
+	}
+	if action == "reply" {
+		body, ok := decision["reply"].(string)
+		if !ok || strings.TrimSpace(body) == "" {
+			return errors.New("reply must be non-empty")
+		}
+	}
+	return nil
 }
 
 func priorFindingHistory(d contextData, bot string) string {

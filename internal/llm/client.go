@@ -58,9 +58,6 @@ type ToolResponse struct {
 	IsError bool
 }
 
-// ServiceToolResponse contains context produced by Giteye itself, not an MCP server.
-type ServiceToolResponse struct{ Value any }
-
 func IsContextLimit(err error) bool {
 	var apiErr *openai.Error
 	return errors.As(err, &apiErr) && (apiErr.Code == "context_length_exceeded" || apiErr.Code == "context_window_exceeded")
@@ -125,15 +122,26 @@ func (c *Client) ReviewWithToolRoundLimit(ctx context.Context, system, user stri
 			messages = append(messages, openai.SystemMessage(instruction))
 		}
 	}
-	return c.review(ctx, messages, tools, call, maxToolRounds)
+	return c.review(ctx, messages, tools, call, maxToolRounds, nil)
 }
 
-func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, tools []Tool, call func(context.Context, string, map[string]any) (any, error), maxToolRounds int) (Result, error) {
+// ReviewConversation processes each ordinary model response and continues with
+// the next user message until the callback reports that the work is complete.
+func (c *Client) ReviewConversation(ctx context.Context, system, user string, tools []Tool, call func(context.Context, string, map[string]any) (any, error), maxToolRounds int, next func(string) (string, bool, error)) (Result, error) {
+	messages := []openai.ChatCompletionMessageParamUnion{
+		openai.SystemMessage(system),
+		openai.UserMessage(user),
+		openai.SystemMessage(fmt.Sprintf(prompt.ToolRoundLimit, maxToolRounds)),
+	}
+	return c.review(ctx, messages, tools, call, maxToolRounds, next)
+}
+
+func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, tools []Tool, call func(context.Context, string, map[string]any) (any, error), maxToolRounds int, next func(string) (string, bool, error)) (Result, error) {
 	jsonFormat := openai.ResponseFormatJSONObjectParam{Type: "json_object"}
 	usage := Usage{}
 	for round := 0; ; round++ {
 		withTools := len(tools) > 0
-		canCallTools := withTools && round < maxToolRounds
+		canCallTools := withTools && usage.ToolRounds < maxToolRounds
 		if withTools && !canCallTools {
 			usage.ToolRoundLimitReached = true
 		}
@@ -158,8 +166,7 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 				}))
 			}
 			if !canCallTools {
-				// Keep tool definitions stable across rounds so providers can reuse the
-				// cached prompt, while forcing the final response to contain no calls.
+				// Keep tool definitions stable across rounds for prompt caching.
 				params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: openai.String("none")}
 			}
 		}
@@ -183,6 +190,17 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 			return Result{Usage: usage}, errors.New("AI exceeded the configured tool rounds")
 		}
 		if len(message.ToolCalls) == 0 {
+			if next != nil {
+				followup, done, err := next(message.Content)
+				if err != nil {
+					return Result{Usage: usage}, err
+				}
+				if done {
+					return Result{Usage: usage}, nil
+				}
+				messages = append(messages, message.ToParam(), openai.UserMessage(followup))
+				continue
+			}
 			var result Result
 			if err := json.Unmarshal([]byte(message.Content), &result); err != nil {
 				return Result{Usage: usage}, fmt.Errorf("decode AI review JSON: %w", err)
@@ -213,10 +231,6 @@ func (c *Client) review(ctx context.Context, messages []openai.ChatCompletionMes
 				value = response.Value
 			}
 			limit := c.cfg.MaxToolResultBytes
-			if response, ok := value.(ServiceToolResponse); ok {
-				value = response.Value
-				limit = int(^uint(0) >> 1)
-			}
 			content, size, err := toolContent(value, limit)
 			if err != nil {
 				return Result{Usage: usage}, err

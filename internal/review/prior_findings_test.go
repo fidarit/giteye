@@ -68,3 +68,25 @@ func TestPriorFindingHistoryIncludesAllDiscussionsWithoutDiff(t *testing.T) {
 		t.Fatal("history contains the PR diff")
 	}
 }
+
+func TestValidatePriorFindingDecision(t *testing.T) {
+	tests := []struct {
+		name     string
+		decision map[string]any
+		valid    bool
+	}{
+		{"wrong ID", map[string]any{"comment_id": float64(8), "action": "leave"}, false},
+		{"invalid action", map[string]any{"comment_id": float64(7), "action": "close"}, false},
+		{"empty reply", map[string]any{"comment_id": float64(7), "action": "reply", "reply": " "}, false},
+		{"valid reply", map[string]any{"comment_id": float64(7), "action": "reply", "reply": "Details"}, true},
+		{"leave", map[string]any{"comment_id": float64(7), "action": "leave"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validatePriorFindingDecision(tt.decision, 7)
+			if (err == nil) != tt.valid {
+				t.Fatalf("validation error = %v", err)
+			}
+		})
+	}
+}
