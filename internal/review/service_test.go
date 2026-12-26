@@ -361,3 +361,15 @@ func TestUnrelatedCommentDoesNotPreemptActiveReview(t *testing.T) {
 	}
 	manager.Shutdown(context.Background())
 }
+
+func TestReviewWithValidationRejectsRepeatedEmptyComment(t *testing.T) {
+	calls := 0
+	review := func(_ context.Context, _, _ string, _ []llm.Tool, _ func(context.Context, string, map[string]any) (any, error), _ ...string) (llm.Result, error) {
+		calls++
+		return llm.Result{Event: "COMMENT"}, nil
+	}
+	_, err := reviewWithValidation(context.Background(), "system", "user", "", false, nil, nil, review)
+	if err == nil || calls != 2 {
+		t.Fatalf("expected failure after two empty comments, got calls=%d, error=%v", calls, err)
+	}
+}

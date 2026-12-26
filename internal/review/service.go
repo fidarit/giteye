@@ -300,9 +300,6 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 			}
 		}
 	}
-	if kind != webhook.TriggerThreadReply {
-		system += "\n\n" + prompt.FullReview
-	}
 	user := reviewContext(o, r, d, s.cfg.Gitea.BotUsername, includeHistory)
 	if kind != webhook.TriggerThreadReply && len(user) > s.cfg.Limits.ReviewContextBytes {
 		var summaryUsage llm.Usage
@@ -340,6 +337,8 @@ func (s *Service) run(ctx context.Context, o, r string, n int64, kind webhook.Tr
 	} else {
 		if kind == webhook.TriggerThreadReply {
 			system += "\n\n" + prompt.ThreadReply
+		} else {
+			system += "\n\n" + prompt.FullReview
 		}
 		result, err = reviewWithValidation(ctx, system, user, d.Diff, kind == webhook.TriggerThreadReply, tools, call, s.ai.Review)
 	}
